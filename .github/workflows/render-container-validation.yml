@@ -1,0 +1,39 @@
+name: Render container validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA of the reviewed ci/render-validation-* branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  render-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Verify the selected candidate
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/ci/render-validation-* ||
+                ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+            echo 'Select the reviewed ci/render-validation-* branch and enter its full SHA.' >&2
+            exit 1
+          fi
+          printf 'Validating candidate %s\n' "$GITHUB_SHA"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run Java 17 standard and disposable PostgreSQL regressions
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cd gapmap-backend
+          bash ../.github/scripts/test-backend-ci.sh
+      - name: Validate the Render image against disposable PostgreSQL
+        run: bash .github/scripts/validate-render-container.sh
