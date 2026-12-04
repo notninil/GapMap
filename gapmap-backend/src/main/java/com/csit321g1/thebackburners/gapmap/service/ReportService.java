@@ -47,8 +47,6 @@ public class ReportService {
 
   public StudentReport report(Long id) {
     User viewer = access.current();
-    User student = found(users.findById(id));
-    require(student.role == Role.STUDENT, "Select a student");
     if (!viewer.id.equals(id)) {
       require(viewer.role == Role.TEACHER, "Access denied");
       boolean enrolled =
@@ -58,6 +56,8 @@ public class ReportService {
         throw new org.springframework.security.access.AccessDeniedException(
             "Student not in your classes");
     }
+    User student = found(users.findById(id));
+    require(student.role == Role.STUDENT, "Select a student");
     return new StudentReport(
         AuthService.view(student),
         attempts.findByStudentIdOrderBySubmittedAtAscIdAsc(id).stream()
@@ -74,12 +74,7 @@ public class ReportService {
                 g -> new GapView(g.id, g.topic.id, g.topic.name, g.gapType, g.status, g.attempt.id))
             .toList(),
         recommendations.findByStudentIdOrderByOrderIndexAscIdAsc(id).stream()
-            .filter(
-                r ->
-                    visible(r.gap.topic)
-                        && r.gap.status != Status.RESOLVED
-                        && r.status != Status.RESOLVED
-                        && !r.material.archived)
+            .filter(r -> visible(r.gap.topic) && activeRecommendation(r))
             .map(ReportService::recommendationView)
             .toList());
   }
@@ -138,8 +133,15 @@ public class ReportService {
     if (!r.student.id.equals(access.current().id))
       throw new org.springframework.security.access.AccessDeniedException(
           "This recommendation belongs to another student");
-    require(r.gap.status != Status.RESOLVED, "This recommendation is no longer active");
+    require(activeRecommendation(r), "This recommendation is no longer active");
     r.status = done ? Status.DONE : Status.PENDING;
     return recommendationView(r);
+  }
+
+  private static boolean activeRecommendation(Recommendation r) {
+    return r.gap.status != Status.RESOLVED
+        && r.status != Status.RESOLVED
+        && !r.material.archived
+        && r.gap.topic.id.equals(r.material.topic.id);
   }
 }
