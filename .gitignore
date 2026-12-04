@@ -6,6 +6,7 @@
 *.log
 .idea/
 .vscode/
+.vercel/
 .env.*
 !.env.example
 *.mv.db
@@ -44,3 +45,5 @@ verification-backups/
 .DS_Store
 Thumbs.db
 !.env.example
+!.env.production.example
+!.env.vercel.example
