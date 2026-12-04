@@ -124,18 +124,16 @@ public class CatalogService {
   }
 
   public List<AssessmentView> assessments() {
-    var u = access.current();
-    List<Assessment> list =
-        u.role == Role.TEACHER
-            ? assessments.findByCreatedByIdAndArchivedFalseOrderByIdDesc(u.id)
-            : assessments.findAll().stream()
-                .filter(
-                    a ->
-                        !a.archived
-                            && a.published
-                            && a.classRoom.students.stream().anyMatch(s -> s.id.equals(u.id)))
-                .toList();
-    return list.stream().map(a -> assessmentView(a, false)).toList();
+    var user = access.identity();
+    var summaries = user.role() == Role.TEACHER
+        ? assessments.summariesForTeacher(user.id())
+        : assessments.summariesForStudent(user.id());
+    return summaries.stream()
+        .map(row -> new AssessmentView(
+            row.getId(), row.getTitle(), row.getClassRoomId(), row.getClassName(),
+            row.getMiniQuiz(), row.getTopicId(), row.getPublished(), row.getLocked(),
+            row.getQuestionCount(), List.of()))
+        .toList();
   }
 
   public AssessmentView assessment(Long id) {

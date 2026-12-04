@@ -1,5 +1,6 @@
 package com.csit321g1.thebackburners.gapmap.service;
 
+import com.csit321g1.thebackburners.gapmap.config.AuthenticatedIdentity;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -15,6 +16,14 @@ public class AccessService {
 
   public AccessService(UserRepository users) {
     this.users = users;
+  }
+
+
+  public AuthenticatedIdentity identity() {
+    var authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedIdentity identity)
+      return identity;
+    throw new AccessDeniedException("Account unavailable");
   }
 
   public User current() {

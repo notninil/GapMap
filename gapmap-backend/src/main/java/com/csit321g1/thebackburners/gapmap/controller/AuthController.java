@@ -69,7 +69,8 @@ public class AuthController {
 
   @GetMapping("/auth/me")
   public UserView me() {
-    return AuthService.view(access.current());
+    var identity = access.identity();
+    return new UserView(identity.id(), identity.name(), identity.email(), identity.role());
   }
 
   @PostMapping("/auth/logout")

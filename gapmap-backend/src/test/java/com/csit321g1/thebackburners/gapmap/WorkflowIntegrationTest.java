@@ -52,6 +52,7 @@ class WorkflowIntegrationTest {
   @Autowired UserRepository users;
   @Autowired AuthService authService;
   @Autowired JdbcTemplate jdbc;
+  @Autowired jakarta.persistence.EntityManagerFactory entityManagerFactory;
   @Autowired PasswordResetTokenRepository resets;
   @MockitoBean PasswordResetMail resetMail;
   @Autowired org.springframework.security.oauth2.jwt.JwtEncoder jwtEncoder;
@@ -1298,6 +1299,150 @@ class WorkflowIntegrationTest {
     assertEquals(Boolean.FALSE, jdbc.queryForObject(
         "select published from assessments where id = ?", Boolean.class, id));
     assertEquals(persistedResult, getJson(resultPath, student));
+  }
+
+
+  @Test
+  void assessmentListKeepsTheResponseContractAndAConstantSqlCount() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    long classroom = masteryClassroom(teacher, student);
+    long otherClass = masteryClassroom(otherTeacher, student);
+    long inaccessibleClass = masteryClassroom(teacher);
+    long topic = assessmentTopic(teacher);
+    long otherTopic = assessmentTopic(otherTeacher);
+    var visible = masteryQuiz(teacher, classroom, List.of(topic, topic));
+    long id = visible.get("id").asLong();
+    long draft = mh4MiniQuiz(teacher, classroom, topic, false).get("id").asLong();
+    long inaccessible = mh4MiniQuiz(teacher, inaccessibleClass, topic, true).get("id").asLong();
+    long foreign = mh4MiniQuiz(otherTeacher, otherClass, otherTopic, true).get("id").asLong();
+
+    var archivedQuiz = masteryQuiz(teacher, classroom, List.of(topic));
+    submitMastery(student, archivedQuiz, i -> true, true);
+    long archived = archivedQuiz.get("id").asLong();
+    assessmentRequest(delete("/api/assessments/" + archived), teacher, null, 200);
+
+    var expectedStudent = new ArrayList<>(List.of(id, foreign));
+    var expectedTeacher = new ArrayList<>(List.of(inaccessible, draft, id));
+    var stats = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
+    boolean wasEnabled = stats.isStatisticsEnabled();
+    stats.setStatisticsEnabled(true);
+    try {
+      for (int extra : List.of(0, 6, 12)) {
+        for (int i = 0; i < extra; i++) {
+          long next = mh4MiniQuiz(teacher, classroom, topic, true).get("id").asLong();
+          expectedStudent.add(next);
+          expectedTeacher.add(0, next);
+        }
+        stats.clear();
+        var studentList = getJson("/api/assessments", student);
+        assertEquals(2, stats.getPrepareStatementCount(), "Student list JDBC statements");
+        assertEquals(expectedStudent, assessmentIdsInOrder(studentList));
+        var summary = studentList.get(0);
+        var expected = ((com.fasterxml.jackson.databind.node.ObjectNode) visible).deepCopy();
+        expected.putArray("questions");
+        assertEquals(expected, summary);
+        assertEquals(2, summary.get("questionCount").asInt());
+
+        stats.clear();
+        var teacherList = getJson("/api/assessments", teacher);
+        assertEquals(2, stats.getPrepareStatementCount(), "Teacher list JDBC statements");
+        assertEquals(expectedTeacher, assessmentIdsInOrder(teacherList));
+        assertEquals(expected, teacherList.get(teacherList.size() - 1));
+        assertFalse(teacherList.get(expectedTeacher.indexOf(draft)).get("published").asBoolean());
+      }
+    } finally {
+      stats.setStatisticsEnabled(wasEnabled);
+    }
+
+    assertFalse(getJson("/api/assessments", student).get(0).get("locked").asBoolean());
+    submitMastery(student, visible, i -> true, true);
+    assertTrue(getJson("/api/assessments", student).get(0).get("locked").asBoolean());
+    var teacherList = getJson("/api/assessments", teacher);
+    assertTrue(teacherList.get(teacherList.size() - 1).get("locked").asBoolean());
+  }
+
+
+  @Test
+  void authenticatedProfileReusesOneLookupAndUsesCurrentAccountData() throws Exception {
+    var cookie = registerSubmissionUser(Role.STUDENT);
+    var installed = getJson("/api/auth/me", cookie);
+    long id = installed.get("id").asLong();
+    var stats = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
+    boolean wasEnabled = stats.isStatisticsEnabled();
+    stats.setStatisticsEnabled(true);
+    try {
+      stats.clear();
+      assertEquals(installed, getJson("/api/auth/me", cookie));
+      assertEquals(1, stats.getPrepareStatementCount(), "Profile JDBC statements");
+    } finally {
+      stats.setStatisticsEnabled(wasEnabled);
+    }
+
+    mvc.perform(get("/api/dashboards/teacher").cookie(cookie)).andExpect(status().isForbidden());
+    jdbc.update("update users set role = ?, name = ? where id = ?", "TEACHER", "Updated teacher", id);
+    mvc.perform(get("/api/auth/me").cookie(cookie))
+        .andExpect(jsonPath("$.role").value("TEACHER"))
+        .andExpect(jsonPath("$.name").value("Updated teacher"));
+    mvc.perform(get("/api/dashboards/teacher").cookie(cookie)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/student").cookie(cookie)).andExpect(status().isForbidden());
+
+    jdbc.update("update users set role = ? where id = ?", "STUDENT", id);
+    mvc.perform(get("/api/dashboards/teacher").cookie(cookie)).andExpect(status().isForbidden());
+    jdbc.update("delete from users where id = ?", id);
+    mvc.perform(get("/api/auth/me").cookie(cookie)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(cookie)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void concurrentRequestsKeepValidatedIdentitiesAndVisibilitySeparate() throws Exception {
+    var owner = registerSubmissionUser(Role.TEACHER);
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long studentClass = masteryClassroom(owner, student);
+    long teacherClass = masteryClassroom(teacher);
+    long studentQuiz = masteryQuiz(owner, studentClass, List.of(assessmentTopic(owner)))
+        .get("id").asLong();
+    long teacherQuiz = masteryQuiz(teacher, teacherClass, List.of(assessmentTopic(teacher)))
+        .get("id").asLong();
+    var studentProfile = getJson("/api/auth/me", student);
+    var teacherProfile = getJson("/api/auth/me", teacher);
+
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      var jobs = List.<java.util.concurrent.Callable<Void>>of(
+          () -> {
+            barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            checkRequestIdentity(student, studentProfile, studentQuiz);
+            return null;
+          },
+          () -> {
+            barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            checkRequestIdentity(teacher, teacherProfile, teacherQuiz);
+            return null;
+          });
+      for (var result : executor.invokeAll(jobs, 15, java.util.concurrent.TimeUnit.SECONDS)) {
+        result.get();
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private void checkRequestIdentity(Cookie cookie, JsonNode profile, long quizId) throws Exception {
+    for (int i = 0; i < 3; i++) {
+      assertEquals(profile, getJson("/api/auth/me", cookie));
+      assertEquals(List.of(quizId), assessmentIdsInOrder(getJson("/api/assessments", cookie)));
+      mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+    }
+  }
+
+  private List<Long> assessmentIdsInOrder(JsonNode rows) {
+    var ids = new ArrayList<Long>();
+    rows.forEach(row -> ids.add(row.get("id").asLong()));
+    return ids;
   }
 
   private boolean assessmentListed(Cookie caller, long id) throws Exception {

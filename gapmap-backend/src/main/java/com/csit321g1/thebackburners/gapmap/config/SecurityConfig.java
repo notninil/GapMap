@@ -15,8 +15,10 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import com.csit321g1.thebackburners.gapmap.repository.UserRepository;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.*;
@@ -37,34 +39,35 @@ public class SecurityConfig {
   }
 
   @Bean
-  JwtDecoder decoder(com.csit321g1.thebackburners.gapmap.repository.UserRepository users) {
+  JwtDecoder decoder() {
     if (secret.length() < 32)
       throw new IllegalStateException("Set JWT_SECRET to at least 32 characters.");
-    var d =
-        NimbusJwtDecoder.withSecretKey(
-                new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
-            .macAlgorithm(MacAlgorithm.HS256)
-            .build();
-    // A token is valid only while its account exists and its version matches (password reset
-    // bumps the version, which ends all older sessions).
-    org.springframework.security.oauth2.core.OAuth2TokenValidator<Jwt> current =
-        jwt -> {
-          try {
-            var u = users.findById(Long.valueOf(jwt.getSubject()));
-            Object tv = jwt.getClaims().get("tv");
-            int claimed = tv instanceof Number n ? n.intValue() : 0;
-            if (u.isPresent() && u.get().version() == claimed)
-              return org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.success();
-          } catch (RuntimeException ignored) {
-          }
-          return org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.failure(
-              new org.springframework.security.oauth2.core.OAuth2Error(
-                  "invalid_token", "Session is no longer valid", null));
-        };
-    d.setJwtValidator(
-        new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(
-            JwtValidators.createDefault(), current));
-    return d;
+    return NimbusJwtDecoder.withSecretKey(
+            new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
+        .macAlgorithm(MacAlgorithm.HS256)
+        .build();
+  }
+
+  private JwtAuthenticationToken authenticatedAccount(Jwt jwt, UserRepository users) {
+    // Spring invokes the converter only after JWT signature and timestamp validation.
+    AuthenticatedIdentity identity;
+    try {
+      identity = users.findAuthenticatedIdentity(Long.valueOf(jwt.getSubject())).orElse(null);
+    } catch (RuntimeException ex) {
+      throw new InvalidBearerTokenException("Session is no longer valid", ex);
+    }
+    Object tokenVersion = jwt.getClaims().get("tv");
+    int claimed = tokenVersion instanceof Number version ? version.intValue() : 0;
+    if (identity == null || identity.version() != claimed)
+      throw new InvalidBearerTokenException("Session is no longer valid");
+
+    var authority = new SimpleGrantedAuthority("ROLE_" + identity.role().name());
+    return new JwtAuthenticationToken(jwt, List.of(authority)) {
+      @Override
+      public AuthenticatedIdentity getPrincipal() {
+        return identity;
+      }
+    };
   }
 
   @Bean
@@ -75,12 +78,7 @@ public class SecurityConfig {
   }
 
   @Bean
-  SecurityFilterChain security(HttpSecurity h) throws Exception {
-    var authorities = new JwtGrantedAuthoritiesConverter();
-    authorities.setAuthoritiesClaimName("role");
-    authorities.setAuthorityPrefix("ROLE_");
-    var converter = new JwtAuthenticationConverter();
-    converter.setJwtGrantedAuthoritiesConverter(authorities);
+  SecurityFilterChain security(HttpSecurity h, UserRepository users) throws Exception {
     h.cors(c -> c.configurationSource(cors()))
         .csrf(c -> c.disable())
         .sessionManagement(c -> c.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
@@ -125,7 +123,7 @@ public class SecurityConfig {
                           if (c.getName().equals("gapmap_session")) return c.getValue();
                       return null;
                     })
-                .jwt(t -> t.jwtAuthenticationConverter(converter))
+                .jwt(t -> t.jwtAuthenticationConverter(jwt -> authenticatedAccount(jwt, users)))
                 .authenticationEntryPoint(
                     (q, s, e) -> {
                       s.setStatus(401);
