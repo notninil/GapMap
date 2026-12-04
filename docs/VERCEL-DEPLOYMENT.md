@@ -50,12 +50,11 @@ and schema validation and disables demo login, seeding, SQL initialization and
 automatic Flyway migrations. The launcher checks that only the `supabase`
 profile is active. Keep migration credentials outside the application runtime.
 
-AUTH-03 password reset email is a Should Have. The Resend implementation and
-JWT cookie fix are pending backend integration. After integration, supply both
-email settings to enable delivery, or leave both unset. The backend team
-reports that a reset request without email configuration returns HTTP 503
-without creating a token. Actual delivery requires an approved, verified
-Resend sender. Eligibility for a sender within the PHP 0 budget is unverified.
+AUTH-03 password reset email is a Should Have. To enable delivery, provide both
+email settings, a verified Resend sender, and an exact HTTPS `FRONTEND_ORIGIN`.
+Leave both email settings unset if delivery is deferred. Reset requests then
+return HTTP 503 without creating a token, including in demo mode. Eligibility
+for a verified sender within the PHP 0 budget is unverified.
 If there is no eligible sender, record AUTH-03 as deferred and proceed once
 the required release checks pass. [Resend domain verification](https://resend.com/docs/dashboard/domains/introduction)
 

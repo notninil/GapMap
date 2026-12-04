@@ -58,7 +58,7 @@ frontend variables, and logs.
 | `FRONTEND_ORIGIN` | Required. Exact assigned HTTPS origin without a trailing slash or path. |
 | `SUPABASE_DB_POOL_SIZE` | Optional. Defaults to one connection per JVM. |
 | `RESET_TOKEN_MINUTES` | Optional. Defaults to 30 minutes. |
-| `RESET_EMAIL_API_KEY`, `RESET_EMAIL_FROM` | Optional after Member 2's changes are integrated. Actual email delivery requires an approved verified Resend sender. |
+| `RESET_EMAIL_API_KEY`, `RESET_EMAIL_FROM` | Optional. Delivery requires both settings, a verified Resend sender, and the exact HTTPS `FRONTEND_ORIGIN`. |
 | `PORT` | Render-provided. Keep its default unless the service has an approved port override. |
 | `SPRING_PROFILES_ACTIVE` | Image-defined as `supabase,render`. |
 
@@ -72,9 +72,9 @@ before release. Keep production credentials out of any staging service.
 
 Password-reset email is a Should Have under AUTH-03. If a verified sender
 cannot be used within PHP 0, leave the email variables unset and record email
-delivery as deferred. Use the
-[shared authentication QA checklist](VERCEL-DEPLOYMENT.md#authentication-qa-checklist)
-after the backend changes are integrated.
+delivery as deferred. Reset requests then return HTTP 503 without creating a
+token, including in demo mode. Use the
+[shared authentication QA checklist](VERCEL-DEPLOYMENT.md#authentication-qa-checklist).
 
 ## Free instance memory and latency
 
@@ -161,14 +161,20 @@ reachability, and memory behavior still need an approved hosted validation.
 
 ## Backend integration
 
-When combining Member 2's work with this branch, keep their JWT cookie fix,
-authorization rules, origin handling and reset delivery. In Spring Security,
-preserve the `render`-only GET/HEAD permissions for the listed SPA paths and
-assets before the final authenticated rule. Keep that allowlist out of the API.
-In Maven, retain both the `render-package` resource mapping into `static/`
-and the existing `postgres-tests` profile, alongside Member 2's approved
-dependencies and tests. Rerun the default build, Render package, and isolated
-container workflow after resolving any conflicts.
+The integrated build uses the exact public API method/path exemptions for
+session-cookie parsing and the `render`-only GET/HEAD allowlist for SPA paths
+and assets. Maven keeps `postgres-tests` separate from the `render-package`
+resource mapping into `static/`.
+
+Treat the framework upgrade as a public-release gate. Spring Boot 3.4 has
+ended open-source support, and the bundled Spring Security 6.4.5 is in the
+affected range of CVE-2026-22732, which can prevent security headers from being
+written on some servlet responses. The Tomcat, PostgreSQL JDBC, and Nimbus pins
+do not update Spring Security. Upgrade separately to a supported open-source
+Spring Boot line that supports Java 17. Rerun the API security tests, package
+checks, isolated PostgreSQL suite, and Render container validation afterward.
+[Spring Boot support notice](https://spring.io/blog/2025/12/18/spring-boot-3-4-13-available-now/) ·
+[Spring Security advisory](https://spring.io/security/cve-2026-22732/)
 
 ## Local demonstration fallback
 

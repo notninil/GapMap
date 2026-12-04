@@ -67,12 +67,11 @@ existing schema and disables demo sign-in, seeding, SQL initialization and
 runtime Flyway. Keep migration credentials and Windows DPAPI files out of the
 runtime.
 
-AUTH-03 password reset email is a Should Have. The backend Resend changes are
-pending integration. After integration, provide the Resend HTTPS API key and
-verified sender address through `RESET_EMAIL_API_KEY` and `RESET_EMAIL_FROM`.
-Compose passes both to the backend and starts with either setting unset. Leave
-both unset if delivery is deferred. The backend team reports that requests
-without email configuration return HTTP 503 without creating a reset token.
+AUTH-03 password reset email is a Should Have. To enable delivery, provide
+`RESET_EMAIL_API_KEY`, a verified Resend sender in `RESET_EMAIL_FROM`, and an
+exact HTTPS `FRONTEND_ORIGIN`. Compose starts with either email setting unset.
+Leave both unset if delivery is deferred. Reset requests then return HTTP 503
+without creating a token, including in demo mode.
 Eligibility for a verified sender within the PHP 0 budget is unverified.
 Record any deferral without holding the release once required checks pass.
 

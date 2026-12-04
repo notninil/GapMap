@@ -39,7 +39,6 @@ import org.springframework.test.web.servlet.MockMvc;
       "spring.jpa.hibernate.ddl-auto=create-drop",
       "app.jwt-secret=integration-test-secret-32-characters-minimum",
       "app.frontend-origin=" + WorkflowIntegrationTest.TEST_ORIGIN,
-      "app.reset-links-in-log=true",
       "app.teacher-code=TEST-TEACHER",
       "app.seed=true",
       "app.seed-password=GapMap123!"
