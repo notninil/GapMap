@@ -1415,6 +1415,92 @@ class WorkflowIntegrationTest {
     }
   }
 
+  @Test
+  void teacherDashboardBatchesAcrossDuplicateEnrollmentsAndTiedAttemptTimes() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    String path = "/api/dashboards/teacher";
+    var empty = json.readTree("{\"students\":[],\"topics\":[],\"assessmentCount\":0}");
+    assertEquals(empty, getJson(path, teacher));
+    masteryClassroom(teacher);
+    assertEquals(empty, getJson(path, teacher));
+    long room = masteryClassroom(teacher, student);
+    long firstTopic = assessmentTopic(teacher);
+    long secondTopic = assessmentTopic(teacher);
+    var quiz = masteryQuiz(teacher, room, List.of(firstTopic, secondTopic));
+    var first = submitMastery(student, quiz, i -> false, false);
+    var last = submitMastery(student, quiz, i -> true, false);
+    jdbc.update("update attempts set submitted_at = (select submitted_at from attempts where id = ?) where id = ?",
+        first.get("id").asLong(), last.get("id").asLong());
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    String reportPath = "/api/students/" + studentId + "/report";
+    var report = getJson(reportPath, teacher);
+    assertEquals(List.of(first.get("id"), last.get("id")),
+        List.of(report.at("/attempts/0/id"), report.at("/attempts/1/id")));
+    assertDashboardMastery(report, firstTopic, 100, "STRONG");
+    assertDashboardMastery(report, secondTopic, 100, "STRONG");
+    assertEquals(report, getJson(path, teacher).at("/students/0"));
+
+    var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.hibernate.SQL");
+    var previousLevel = logger.getLevel();
+    var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+    try {
+      assertEquals(1, getJson(path, teacher).get("students").size());
+      assertEquals(9, selectCount(appender.list));
+      masteryClassroom(teacher, student, peer);
+      for (int i = 0; i < 3; i++) submitMastery(student, quiz, answer -> false, false);
+      appender.list.clear();
+      var expanded = getJson(path, teacher);
+      assertEquals(2, expanded.get("students").size());
+      assertEquals(5, expanded.at("/students/0/attempts").size());
+      assertTrue(expanded.at("/students/1/attempts").isEmpty());
+      assertEquals(9, selectCount(appender.list));
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(previousLevel);
+      appender.stop();
+    }
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    jdbc.update("update users set role = 'STUDENT' where id = ?", teacherId);
+    mvc.perform(get(path).cookie(teacher)).andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void concurrentTeacherDashboardsKeepAuthorizedRostersSeparate() throws Exception {
+    var firstTeacher = registerSubmissionUser(Role.TEACHER);
+    var secondTeacher = registerSubmissionUser(Role.TEACHER);
+    var firstStudent = registerSubmissionUser(Role.STUDENT);
+    var secondStudent = registerSubmissionUser(Role.STUDENT);
+    masteryClassroom(firstTeacher, firstStudent);
+    masteryClassroom(secondTeacher, secondStudent);
+    var firstId = getJson("/api/auth/me", firstStudent).get("id");
+    var secondId = getJson("/api/auth/me", secondStudent).get("id");
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      var first = pool.submit(() -> {
+        barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        return getJson("/api/dashboards/teacher", firstTeacher);
+      });
+      var second = pool.submit(() -> {
+        barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        return getJson("/api/dashboards/teacher", secondTeacher);
+      });
+      var firstResult = first.get(20, java.util.concurrent.TimeUnit.SECONDS).get("students");
+      var secondResult = second.get(20, java.util.concurrent.TimeUnit.SECONDS).get("students");
+      assertEquals(1, firstResult.size());
+      assertEquals(1, secondResult.size());
+      assertEquals(firstId, firstResult.at("/0/student/id"));
+      assertEquals(secondId, secondResult.at("/0/student/id"));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
   private static long selectCount(List<ch.qos.logback.classic.spi.ILoggingEvent> events) {
     return events.stream()
         .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)

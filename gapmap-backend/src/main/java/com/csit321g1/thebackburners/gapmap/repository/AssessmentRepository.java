@@ -44,6 +44,8 @@ public interface AssessmentRepository extends JpaRepository<Assessment, Long> {
 
   List<Assessment> findByCreatedByIdAndArchivedFalseOrderByIdDesc(Long id);
 
+  long countByCreatedByIdAndArchivedFalse(Long id);
+
   @Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
   @Query("select a from Assessment a where a.id=:id")
   Optional<Assessment> lockById(@Param("id") Long id);

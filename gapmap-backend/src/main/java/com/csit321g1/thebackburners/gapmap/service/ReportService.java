@@ -3,6 +3,7 @@ package com.csit321g1.thebackburners.gapmap.service;
 import static com.csit321g1.thebackburners.gapmap.service.AccessService.*;
 
 import java.util.*;
+import java.util.function.Function;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,6 +22,7 @@ public class ReportService {
   final LearningGapRepository gaps;
   final RecommendationRepository recommendations;
   final AssessmentRepository assessments;
+  final TeacherDashboardQueries dashboard;
 
   public ReportService(
       AccessService ac,
@@ -30,7 +32,8 @@ public class ReportService {
       PrerequisiteService p,
       LearningGapRepository g,
       RecommendationRepository r,
-      AssessmentRepository as) {
+      AssessmentRepository as,
+      TeacherDashboardQueries dashboard) {
     access = ac;
     users = u;
     classes = c;
@@ -39,6 +42,7 @@ public class ReportService {
     gaps = g;
     recommendations = r;
     assessments = as;
+    this.dashboard = dashboard;
   }
 
   private boolean visible(Topic t) {
@@ -91,16 +95,68 @@ public class ReportService {
         r.status);
   }
 
+  @Transactional(readOnly = true)
   public TeacherDashboard teacher() {
-    var u = access.current();
-    Map<Long, User> students = new LinkedHashMap<>();
-    classes.findByTeacherId(u.id).forEach(c -> c.students.forEach(s -> students.put(s.id, s)));
-    List<StudentReport> reports = students.keySet().stream().map(this::report).toList();
+    var account = access.currentAccount();
+    var roster = dashboard.roster(account.id());
+    List<StudentReport> reports;
+    if (account.role() == Role.TEACHER) {
+      reports = teacherReports(account.id(), roster);
+    } else {
+      // A stale teacher authority still reaches this endpoint. Retain the per-report access checks.
+      reports = roster.stream().map(UserView::id).distinct().map(this::report).toList();
+    }
+    return new TeacherDashboard(reports, classTopics(reports),
+        Math.toIntExact(assessments.countByCreatedByIdAndArchivedFalse(account.id())));
+  }
+
+  private List<StudentReport> teacherReports(Long teacher, List<UserView> roster) {
+    if (roster.isEmpty()) return List.of();
+    var students = new LinkedHashMap<Long, UserView>();
+    for (var student : roster) {
+      require(student.role() == Role.STUDENT, "Select a student");
+      students.putIfAbsent(student.id(), student);
+    }
+    var scores = group(dashboard.attemptScores(teacher),
+        TeacherDashboardQueries.OwnedScore::ownerId, TeacherDashboardQueries.OwnedScore::score);
+    var answers = group(dashboard.answers(teacher),
+        TeacherDashboardQueries.AttemptAnswer::attemptId, TeacherDashboardQueries.AttemptAnswer::answer);
+    var history = group(dashboard.attempts(teacher), TeacherDashboardQueries.AttemptRow::studentId,
+        attempt -> attempt.view(scores.getOrDefault(attempt.id(), List.of()),
+            answers.getOrDefault(attempt.id(), List.of())));
+    var mastery = group(dashboard.latestScores(teacher),
+        TeacherDashboardQueries.OwnedScore::ownerId, TeacherDashboardQueries.OwnedScore::score);
+    var gaps = group(dashboard.gaps(teacher),
+        TeacherDashboardQueries.StudentGap::studentId, TeacherDashboardQueries.StudentGap::gap);
+    var paths = group(dashboard.recommendations(teacher),
+        TeacherDashboardQueries.StudentRecommendation::studentId,
+        TeacherDashboardQueries.StudentRecommendation::recommendation);
+    return students.values().stream()
+        .map(student -> new StudentReport(student, history.getOrDefault(student.id(), List.of()),
+            mastery.getOrDefault(student.id(), List.of()), gaps.getOrDefault(student.id(), List.of()),
+            paths.getOrDefault(student.id(), List.of())))
+        .toList();
+  }
+
+  private static <R, V> Map<Long, List<V>> group(
+      List<R> rows, Function<R, Long> key, Function<R, V> value) {
+    Map<Long, List<V>> groups = new HashMap<>();
+    for (R row : rows) {
+      groups.computeIfAbsent(key.apply(row), ignored -> new ArrayList<>()).add(value.apply(row));
+    }
+    return groups;
+  }
+
+  private static List<ClassTopic> classTopics(List<StudentReport> reports) {
     Map<Long, List<TopicScore>> byTopic = new LinkedHashMap<>();
-    reports.forEach(
-        r ->
-            r.mastery()
-                .forEach(t -> byTopic.computeIfAbsent(t.topicId(), k -> new ArrayList<>()).add(t)));
+    Map<Long, Integer> misconceptions = new HashMap<>();
+    for (var report : reports) {
+      report.mastery().forEach(t -> byTopic.computeIfAbsent(t.topicId(), k -> new ArrayList<>()).add(t));
+      report.gaps().stream()
+          .filter(gap -> gap.gapType() == GapType.MISCONCEPTION)
+          .map(GapView::topicId).distinct()
+          .forEach(topic -> misconceptions.merge(topic, 1, Integer::sum));
+    }
     List<ClassTopic> scores = new ArrayList<>();
     for (var e : byTopic.entrySet())
       scores.add(
@@ -113,19 +169,9 @@ public class ReportService {
                   e.getValue().stream()
                       .filter(s -> s.masteryLevel() == MasteryLevel.NEEDS_PRACTICE)
                       .count(),
-              (int)
-                  reports.stream()
-                      .filter(
-                          r ->
-                              r.gaps().stream()
-                                  .anyMatch(
-                                      g ->
-                                          g.topicId().equals(e.getKey())
-                                              && g.gapType() == GapType.MISCONCEPTION))
-                      .count()));
+              misconceptions.getOrDefault(e.getKey(), 0)));
     scores.sort(Comparator.comparingDouble(ClassTopic::average));
-    return new TeacherDashboard(
-        reports, scores, assessments.findByCreatedByIdAndArchivedFalseOrderByIdDesc(u.id).size());
+    return scores;
   }
 
   public RecommendationView done(Long id, boolean done) {
