@@ -35,6 +35,26 @@ export const palettes = [
     light: { base: "#F8F1E5", surface: "#FFF9EF", blue: "#C57D59", accent: "#D7A84C", ink: "#554135" },
     dark: { base: "#30251F", surface: "#433229", blue: "#E5A574", accent: "#F4C789", ink: "#F8E9D8" },
   },
+  {
+    id: "crimson", name: "Crimson Red", description: "Crimson and soft ivory",
+    light: { base: "#F5E8E6", surface: "#FFF8F4", blue: "#D95B70", accent: "#A02542", ink: "#481E2A" },
+    dark: { base: "#281219", surface: "#3C1A25", blue: "#EC7189", accent: "#FFA0AE", ink: "#FFEEF0" },
+  },
+  {
+    id: "rose", name: "Rose Pink", description: "Soft rose and blush",
+    light: { base: "#F5E8EF", surface: "#FFF8FB", blue: "#BB6D94", accent: "#8B426A", ink: "#452A3C" },
+    dark: { base: "#291C2A", surface: "#3D283B", blue: "#D993B6", accent: "#F0B4D0", ink: "#FCEEF6" },
+  },
+  {
+    id: "gold", name: "Golden Yellow", description: "Warm gold and cream",
+    light: { base: "#F7EED7", surface: "#FFF9EA", blue: "#B98A25", accent: "#8A5C10", ink: "#433319" },
+    dark: { base: "#242019", surface: "#352D20", blue: "#D8AB49", accent: "#F5D27E", ink: "#FFF2D6" },
+  },
+  {
+    id: "monochrome", name: "Monochrome (Black & White)", description: "Black, white, and grayscale",
+    light: { base: "#ECECEC", surface: "#FAFAFA", blue: "#848484", accent: "#484848", ink: "#202020" },
+    dark: { base: "#171717", surface: "#262626", blue: "#B8B8B8", accent: "#E0E0E0", ink: "#F4F4F4" },
+  },
 ];
 
 const defaults = { palette: "white", mode: "light" };
