@@ -494,12 +494,14 @@ export function AssessmentEditor() {
       questions: [blankQuestion()],
     }),
     [loading, setLoading] = useState(!!id),
+    [loadError, setLoadError] = useState(""),
     [locked, setLocked] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!id) return;
     setLoading(true);
+    setLoadError("");
     api
       .get("/assessments/" + id)
       .then(({ data: a }) => {
@@ -522,7 +524,7 @@ export function AssessmentEditor() {
           })),
         });
       })
-      .catch((e) => setError(errorMessage(e)))
+      .catch((e) => setLoadError(errorMessage(e)))
       .finally(() => setLoading(false));
   }, [id]);
   function changeQuestion(i, change) {
@@ -557,6 +559,17 @@ export function AssessmentEditor() {
     }
   }
   if (loading) return <div className="state">Loading assessment…</div>;
+  if (loadError) {
+    return (
+      <>
+        <Link to="/assessments" className="text-link">
+          <ArrowLeft size={15} />
+          Back to assessments
+        </Link>
+        <ErrorBox error={loadError} />
+      </>
+    );
+  }
   return (
     <>
       <Link to="/assessments" className="text-link">
