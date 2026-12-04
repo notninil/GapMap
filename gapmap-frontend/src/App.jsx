@@ -25,6 +25,7 @@ import { api, errorMessage, clearDrafts } from "./api/client";
 import { AuthContext, useAuth } from "./auth";
 import { AuthRoutes, Login, Register, ForgotPassword, ResetPassword } from "./pages/Auth";
 import { ErrorBox } from "./components/UI";
+import ServerWakeup from "./components/ServerWakeup";
 import Settings from "./pages/Settings";
 import ThemeToggle from "./components/ThemeToggle";
 import {
@@ -187,36 +188,104 @@ function Shell() {
 export default function App() {
   const [user, setUser] = useState(null),
     [ready, setReady] = useState(false);
+  const [serverState, setServerState] = useState("connecting");
+  const [connectionRetry, setConnectionRetry] = useState(0);
   const theme = useAccountTheme(user?.id ?? null);
+
+  // Only a definitive HTTP 401 invalidates a session. A network timeout does not.
   useEffect(() => {
-    const startup = new AbortController();
-    api
-      .get("/auth/me", { signal: startup.signal })
-      .then((r) => {
-        if (!startup.signal.aborted) setUser((current) => current ?? r.data);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!startup.signal.aborted) setReady(true);
-      });
     const id = api.interceptors.response.use(
-      (r) => r,
-      (e) => {
-        if (e.response?.status === 401 && !e.config.url.includes("/auth/login")) {
+      (response) => response,
+      (error) => {
+        if (
+          error.response?.status === 401 &&
+          !error.config?.url?.includes("/auth/login")
+        ) {
           clearDrafts();
           setUser(null);
         }
-        return Promise.reject(e);
+        return Promise.reject(error);
       },
     );
-    return () => {
-      startup.abort();
-      api.interceptors.response.eject(id);
-    };
+    return () => api.interceptors.response.eject(id);
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    setServerState("connecting");
+    setReady(false);
+
+    // An abortable delay prevents background wakeup polling after navigation/unmount.
+    function pause(ms) {
+      return new Promise((resolve) => {
+        if (controller.signal.aborted) return resolve();
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+
+    async function initialize() {
+      const started = Date.now();
+      let attempt = 0;
+      // Render's measured startup took ~159 seconds; allow at least 210 seconds.
+      while (active && Date.now() - started < 210000) {
+        try {
+          // Automatic retries are limited to safe GET requests; never resubmit forms.
+          await api.get("/health", { signal: controller.signal, timeout: 18000 });
+          try {
+            const response = await api.get("/auth/me", {
+              signal: controller.signal,
+              timeout: 18000,
+            });
+            if (active) setUser((current) => current ?? response.data);
+            if (active) {
+              setReady(true);
+              setServerState("ready");
+            }
+            return;
+          } catch (error) {
+            if (!active || controller.signal.aborted) return;
+            if (error.response?.status === 401) {
+              // A reachable server confirmed there is no active session.
+              setReady(true);
+              setServerState("ready");
+              return;
+            }
+          }
+        } catch (error) {
+          if (!active || controller.signal.aborted) return;
+        }
+        if (!active) return;
+        setServerState("waking");
+        await pause(Math.min(1500 * 2 ** attempt, 12000));
+        attempt += 1;
+      }
+      if (active) setServerState("unavailable");
+    }
+
+    initialize();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [connectionRetry]);
   return (
     <AuthContext.Provider value={{ user, setUser, ready }}>
       <ThemeProvider value={theme}>
+        {serverState !== "ready" ? (
+          <ServerWakeup
+            state={serverState}
+            onRetry={() => setConnectionRetry((count) => count + 1)}
+          />
+        ) : (
         <Routes>
           <Route element={<AuthRoutes />}>
             <Route path="/login" element={<Login />} />
@@ -259,6 +328,7 @@ export default function App() {
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        )}
       </ThemeProvider>
     </AuthContext.Provider>
   );
