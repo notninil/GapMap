@@ -1,5 +1,11 @@
 # GapMap Requirements & Feature Backlog
 
+## Known release differences
+
+- Classroom join codes contain eight characters. The backlog specifies six.
+- The teacher dashboard has no dedicated aggregate completion-rate metric.
+- Assessments have no configurable pass/fail thresholds or option weights.
+
 ## Problem Statement
 Students often struggle to identify specific knowledge gaps after completing assessments, while teachers lack streamlined real-time visibility into classroom-wide struggle areas. **GapMap** bridges this disconnect by delivering interactive assessments, instant automated scoring, targeted learning gap detection, and curated material recommendations.
 

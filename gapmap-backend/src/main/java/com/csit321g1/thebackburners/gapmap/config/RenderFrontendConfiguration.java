@@ -14,7 +14,7 @@ class RenderFrontendConfiguration implements WebMvcConfigurer {
   static final String[] PAGES = {
     "/", "/login", "/register", "/forgot-password", "/reset-password", "/assessments",
     "/classes", "/results/{id}", "/quiz/{id}", "/study-path", "/progress", "/topics",
-    "/materials", "/assessments/new", "/assessments/{id}/edit", "/students/{id}"
+    "/materials", "/assessments/new", "/assessments/{id}/edit", "/students/{id}", "/settings"
   };
 
   @Override

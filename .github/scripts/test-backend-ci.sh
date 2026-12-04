@@ -23,5 +23,5 @@ run_suite() {
   python3 "$reporter" "$log" "$status" "$expected" "$postgres_tests"
 }
 
-run_suite standard 61 0
-run_suite postgres-tests 98 37 -Ppostgres-tests
+run_suite standard 80 0
+run_suite postgres-tests 136 56 -Ppostgres-tests

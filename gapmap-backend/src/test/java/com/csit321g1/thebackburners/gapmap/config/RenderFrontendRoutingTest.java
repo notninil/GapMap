@@ -41,10 +41,12 @@ class RenderFrontendRoutingTest {
 
   @Test
   void servesClientRoutesOnDirectNavigationAndHeadRequests() throws Exception {
-    for (String route : new String[] {"/", "/login", "/assessments/42/edit", "/reset-password"}) {
+    for (String route : new String[] {"/", "/login", "/assessments/42/edit", "/reset-password", "/settings"}) {
       mvc.perform(get(route)).andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
     }
-    mvc.perform(head("/classes")).andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
+    for (String route : new String[] {"/classes", "/settings"}) {
+      mvc.perform(head(route)).andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
+    }
   }
 
   @Test

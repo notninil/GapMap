@@ -137,10 +137,9 @@ the Free allowances and check quota behavior if a payment method is attached.
 ## Isolated container validation
 
 The manual workflow uses the standard `ubuntu-24.04` GitHub-hosted runner,
-which is free for this public repository. It runs the 61 standard Java 17
-tests and then the full 98-test `postgres-tests` profile. The second run
-repeats the standard suite and adds 36 inherited PostgreSQL workflow tests
-and one PostgreSQL migration and permission test. Maven receives a fresh
+which is free for this public repository. It expects 80 standard Java 17
+tests and 136 total tests with the `postgres-tests` profile. The second run
+repeats the standard suite and adds 56 PostgreSQL tests. Maven receives a fresh
 environment. Testcontainers supplies the loopback JDBC endpoint for its own
 PostgreSQL 17 fixture. The fixture checks Flyway 12, Hibernate validation,
 persisted enum constraints, identity sequence grants and the restricted runtime
@@ -158,7 +157,7 @@ The app runs as UID 10001 with one Hikari connection, a 512 MiB memory limit,
 no additional swap, 0.1 CPU, and its existing JVM flags. The runner probes the
 container's network namespace. The app and database publish no ports.
 
-The smoke covers SPA routes, assets, health, exact Origin rejection, registration,
+The smoke covers SPA routes including direct navigation to Settings, assets, health, exact Origin rejection, registration,
 login with a stale cookie, authenticated identity and progress, JSON 401/404,
 no-store, cookie attributes, and logout. It records startup duration, sampled
 memory and CPU, and container exit and OOM state. Logs expose fixed milestones

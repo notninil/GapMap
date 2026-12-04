@@ -242,7 +242,7 @@ done
 phase='SPA, asset, and anonymous API checks'
 root=$(request / --fail)
 grep -qF 'id="root"' <<< "$root"
-for page in /login /classes /assessments/42/edit /reset-password; do
+for page in /login /classes /assessments/42/edit /reset-password /settings; do
   [[ $(request "$page" --fail) == "$root" ]]
 done
 asset=$(grep -oE '/assets/[^"]+\.js' <<< "$root" | head -n 1)
