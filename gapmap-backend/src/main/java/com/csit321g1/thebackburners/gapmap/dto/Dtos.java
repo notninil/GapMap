@@ -19,6 +19,13 @@ public class Dtos {
 
   public record ForgotPassword(@Email @NotBlank @Size(max = 200) String email) {}
 
+  public record ChangePassword(String currentPassword, String newPassword) {
+    @Override
+    public String toString() {
+      return "ChangePassword[redacted]";
+    }
+  }
+
   public record ResetPassword(
       @NotBlank @Size(max = 200) String token, @Size(min = 8, max = 72) @NotBlank String password) {}
 

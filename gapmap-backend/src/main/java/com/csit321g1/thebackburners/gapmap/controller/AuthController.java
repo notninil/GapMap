@@ -73,6 +73,11 @@ public class AuthController {
     return java.util.Map.of("message", "Your password has been updated. Please sign in.");
   }
 
+  @PostMapping("/auth/change-password")
+  public ResponseEntity<UserView> changePassword(@RequestBody ChangePassword d) {
+    return signed(auth.changePassword(access.current().id, d));
+  }
+
   @GetMapping("/auth/me")
   public UserView me() {
     return AuthService.view(access.current());

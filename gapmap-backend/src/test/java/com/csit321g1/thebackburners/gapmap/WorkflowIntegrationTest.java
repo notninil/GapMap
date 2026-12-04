@@ -484,6 +484,46 @@ class WorkflowIntegrationTest {
   }
 
   @Test
+  void authenticatedPasswordChangeVerifiesCurrentPasswordAndRotatesSession() throws Exception {
+    String email = "change-" + UUID.randomUUID() + "@test.com";
+    String oldPassword = "OldPassword123";
+    String newPassword = "NewPassword123";
+    var registered =
+        mvc.perform(post("/api/auth/register").header("Origin", origin)
+                .contentType("application/json")
+                .content(json.writeValueAsString(Map.of(
+                    "name", "Change Password", "email", email, "password", oldPassword, "role", "STUDENT"))))
+            .andExpect(status().isOk()).andReturn();
+    Cookie original = cookieOf(registered);
+    String path = "/api/auth/change-password";
+    String valid = json.writeValueAsString(Map.of("currentPassword", oldPassword, "newPassword", newPassword));
+
+    mvc.perform(post(path).header("Origin", origin).contentType("application/json").content(valid))
+        .andExpect(status().isUnauthorized());
+    mvc.perform(post(path).cookie(original).header("Origin", origin).contentType("application/json")
+            .content(json.writeValueAsString(Map.of("currentPassword", "Incorrect123", "newPassword", newPassword))))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("Current password is incorrect"));
+    for (String invalid : List.of("short", "\u00e9".repeat(37), oldPassword)) {
+      mvc.perform(post(path).cookie(original).header("Origin", origin).contentType("application/json")
+              .content(json.writeValueAsString(Map.of("currentPassword", oldPassword, "newPassword", invalid))))
+          .andExpect(status().isBadRequest());
+    }
+
+    var changed = mvc.perform(post(path).cookie(original).header("Origin", origin)
+            .contentType("application/json").content(valid))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.email").value(email))
+        .andExpect(jsonPath("$.password").doesNotExist())
+        .andExpect(jsonPath("$.passwordHash").doesNotExist())
+        .andReturn();
+    mvc.perform(get("/api/auth/me").cookie(original)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/auth/me").cookie(cookieOf(changed))).andExpect(status().isOk());
+    send("/api/auth/login", Map.of("email", email, "password", oldPassword), 401);
+    send("/api/auth/login", Map.of("email", email, "password", newPassword), 200);
+  }
+
+  @Test
   void registerResetPasswordAndLogoutWork() throws Exception {
     String email = "reset-" + UUID.randomUUID() + "@test.com";
     var reg =

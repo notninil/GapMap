@@ -81,6 +81,29 @@ public class AuthService {
     return u.get();
   }
 
+  @Transactional
+  public User changePassword(Long userId, ChangePassword d) {
+    AccessService.require(
+        d.currentPassword() != null && !d.currentPassword().isBlank(),
+        "Enter your current password");
+    AccessService.require(
+        d.newPassword() != null && !d.newPassword().isBlank() && d.newPassword().length() >= 8,
+        "New password must contain at least 8 characters");
+    AccessService.require(
+        d.newPassword().getBytes(StandardCharsets.UTF_8).length <= 72,
+        "New password must be at most 72 UTF-8 bytes");
+    User account = AccessService.found(users.lockById(userId));
+    AccessService.require(
+        d.currentPassword().getBytes(StandardCharsets.UTF_8).length <= 72
+            && passwords.matches(d.currentPassword(), account.passwordHash),
+        "Current password is incorrect");
+    AccessService.require(!d.currentPassword().equals(d.newPassword()),
+        "Choose a password different from your current password");
+    account.passwordHash = passwords.encode(d.newPassword());
+    account.tokenVersion = account.version() + 1;
+    return account;
+  }
+
   public String token(User u) {
     return encoder
         .encode(
