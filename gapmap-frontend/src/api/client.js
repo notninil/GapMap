@@ -7,7 +7,9 @@ export const api = axios.create({
 export const errorMessage = (e) =>
   e.response?.data?.errors?.join("; ") ||
   e.response?.data?.message ||
-  "Unable to connect. Please try again.";
+  (e.response
+    ? "The request could not be completed. Please try again."
+    : "Unable to reach GapMap. The server may be waking up. Please try again; your session has been kept.");
 // Quiz drafts live in sessionStorage; never leave one behind for the next person on this device.
 export function clearDrafts() {
   try {

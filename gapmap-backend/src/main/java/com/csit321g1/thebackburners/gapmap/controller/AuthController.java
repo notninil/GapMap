@@ -69,7 +69,13 @@ public class AuthController {
 
   @GetMapping("/auth/me")
   public UserView me() {
-    return AuthService.view(access.current());
+    var account = access.currentAccount();
+    return new UserView(account.id(), account.name(), account.email(), account.role());
+  }
+
+  @PostMapping("/auth/change-password")
+  public ResponseEntity<UserView> changePassword(@RequestBody ChangePassword d) {
+    return signed(auth.changePassword(d));
   }
 
   @PostMapping("/auth/logout")

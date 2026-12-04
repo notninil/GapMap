@@ -1,6 +1,6 @@
 package com.csit321g1.thebackburners.gapmap.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.URI;

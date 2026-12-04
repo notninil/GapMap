@@ -10,7 +10,7 @@ import com.csit321g1.thebackburners.gapmap.entity.*;
 import com.csit321g1.thebackburners.gapmap.repository.*;
 import com.csit321g1.thebackburners.gapmap.service.AuthService;
 import com.csit321g1.thebackburners.gapmap.service.PasswordResetMail;
-import com.fasterxml.jackson.databind.*;
+import tools.jackson.databind.*;
 
 import jakarta.servlet.http.Cookie;
 import java.net.URI;
@@ -23,7 +23,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -39,7 +39,6 @@ import org.springframework.test.web.servlet.MockMvc;
       "spring.jpa.hibernate.ddl-auto=create-drop",
       "app.jwt-secret=integration-test-secret-32-characters-minimum",
       "app.frontend-origin=" + WorkflowIntegrationTest.TEST_ORIGIN,
-      "app.reset-links-in-log=true",
       "app.teacher-code=TEST-TEACHER",
       "app.seed=true",
       "app.seed-password=GapMap123!"
@@ -53,6 +52,8 @@ class WorkflowIntegrationTest {
   @Autowired AuthService authService;
   @Autowired JdbcTemplate jdbc;
   @Autowired PasswordResetTokenRepository resets;
+  @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+  @Autowired com.csit321g1.thebackburners.gapmap.service.CatalogService catalog;
   @MockitoBean PasswordResetMail resetMail;
   @Autowired org.springframework.security.oauth2.jwt.JwtEncoder jwtEncoder;
   @Autowired org.springframework.security.crypto.password.PasswordEncoder passwords;
@@ -123,6 +124,8 @@ class WorkflowIntegrationTest {
 
     mvc.perform(get("/api/auth/me").cookie(invalid)).andExpect(status().isUnauthorized());
     mvc.perform(get("/api/auth/me").cookie(expired)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(invalid)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(expired)).andExpect(status().isUnauthorized());
     mvc.perform(
             post("/api/auth/login")
                 .cookie(
@@ -922,7 +925,7 @@ class WorkflowIntegrationTest {
     for (var topic : topics) {
       if (topic.get("topicId").asLong() == topicId) return topic;
     }
-    return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
+    return tools.jackson.databind.node.MissingNode.getInstance();
   }
 
   @Test
@@ -1298,6 +1301,783 @@ class WorkflowIntegrationTest {
     assertEquals(Boolean.FALSE, jdbc.queryForObject(
         "select published from assessments where id = ?", Boolean.class, id));
     assertEquals(persistedResult, getJson(resultPath, student));
+  }
+
+  @Test
+  void assessmentListPreservesSummaryFieldsAndVisibilityAcrossClassrooms() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    assertTrue(getJson("/api/assessments", student).isEmpty());
+    assertTrue(getJson("/api/assessments", otherTeacher).isEmpty());
+
+    long firstRoom = masteryClassroom(teacher, student);
+    long secondRoom = masteryClassroom(teacher, student);
+    long privateRoom = masteryClassroom(teacher, peer);
+    long otherRoom = masteryClassroom(otherTeacher, student);
+    long firstTopic = assessmentTopic(teacher);
+    long secondTopic = assessmentTopic(teacher);
+    long otherTopic = assessmentTopic(otherTeacher);
+
+    var first = createListAssessment(teacher, firstRoom, firstTopic, true, 1);
+    var second = createListAssessment(teacher, secondRoom, secondTopic, true, 2);
+    var draft = createListAssessment(teacher, firstRoom, firstTopic, false, 1);
+    var hidden = createListAssessment(teacher, privateRoom, firstTopic, true, 1);
+    var foreign = createListAssessment(otherTeacher, otherRoom, otherTopic, true, 1);
+    var archived = createListAssessment(teacher, firstRoom, firstTopic, true, 1);
+
+    long firstId = first.get("id").asLong();
+    long secondId = second.get("id").asLong();
+    jdbc.update("update assessments set archived = true where id = ?", archived.get("id").asLong());
+    jdbc.update("update assessments set topic_id = null where id = ?", secondId);
+    long peerId = getJson("/api/auth/me", peer).get("id").asLong();
+    jdbc.update("""
+        insert into attempts
+          (total_score, assessment_id, student_id, submitted_at, payload_hash, submission_key)
+        values (0, ?, ?, current_timestamp, ?, ?)
+        """, firstId, peerId, "0".repeat(64), UUID.randomUUID().toString());
+
+    var studentRows = getJson("/api/assessments", student);
+    var teacherRows = getJson("/api/assessments", teacher);
+    assertEquals(json.valueToTree(List.of(
+        listSummary(first, true, false, 1),
+        listSummary(second, false, true, 2),
+        listSummary(foreign, false, false, 1))), studentRows);
+    assertEquals(json.valueToTree(List.of(
+        listSummary(hidden, false, false, 1),
+        listSummary(draft, false, false, 1),
+        listSummary(second, false, true, 2),
+        listSummary(first, true, false, 1))), teacherRows);
+
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    jdbc.update("update users set token_version = coalesce(token_version, 0) + 1 where id = ?", studentId);
+    mvc.perform(get("/api/assessments").cookie(student)).andExpect(status().isUnauthorized());
+  }
+
+  private JsonNode createListAssessment(
+      Cookie teacher, long room, long topic, boolean published, int questions) throws Exception {
+    return assessmentRequest(post("/api/assessments"), teacher, Map.of(
+        "title", "Assessment list fixture", "classRoomId", room, "topicId", topic,
+        "miniQuiz", true, "published", published,
+        "questions", Collections.nCopies(questions, assessmentQuestion(topic, "EASY"))), 200);
+  }
+
+  private JsonNode listSummary(JsonNode detail, boolean locked, boolean nullTopic, int questionCount) {
+    var summary = (tools.jackson.databind.node.ObjectNode) detail.deepCopy();
+    summary.putArray("questions");
+    summary.put("locked", locked);
+    summary.put("questionCount", questionCount);
+    if (nullTopic) summary.putNull("topicId");
+    return summary;
+  }
+
+  @Test
+  void identityAndAssessmentListUseBoundedSelectsForBothRoles() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    long firstRoom = masteryClassroom(teacher, student);
+    long secondRoom = masteryClassroom(teacher, student);
+    long firstTopic = assessmentTopic(teacher);
+    long secondTopic = assessmentTopic(teacher);
+    var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.hibernate.SQL");
+    var previousLevel = logger.getLevel();
+    var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+    try {
+      for (var caller : List.of(student, teacher)) {
+        appender.list.clear();
+        assertTrue(getJson("/api/auth/me", caller).get("id").isIntegralNumber());
+        assertEquals(1, selectCount(appender.list), "Profile SELECT count");
+      }
+      int inserted = 0;
+      for (int size : List.of(7, 25, 100)) {
+        while (inserted < size) {
+          boolean first = inserted++ % 2 == 0;
+          jdbc.update("""
+              insert into assessments
+                (title, class_room_id, created_by_id, topic_id, mini_quiz, published, archived, version)
+              values (?, ?, ?, ?, false, true, false, 0)
+              """, "Assessment " + inserted, first ? firstRoom : secondRoom, teacherId,
+              first ? firstTopic : secondTopic);
+        }
+        for (var caller : List.of(student, teacher)) {
+          appender.list.clear();
+          assertEquals(size, getJson("/api/assessments", caller).size());
+          assertEquals(2, selectCount(appender.list), "SELECT count with " + size + " assessments");
+        }
+      }
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(previousLevel);
+      appender.stop();
+    }
+  }
+
+  @Test
+  void teacherDashboardBatchesAcrossDuplicateEnrollmentsAndTiedAttemptTimes() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    String path = "/api/dashboards/teacher";
+    var empty = json.readTree("{\"students\":[],\"topics\":[],\"assessmentCount\":0}");
+    assertEquals(empty, getJson(path, teacher));
+    masteryClassroom(teacher);
+    assertEquals(empty, getJson(path, teacher));
+    long room = masteryClassroom(teacher, student);
+    long firstTopic = assessmentTopic(teacher);
+    long secondTopic = assessmentTopic(teacher);
+    var quiz = masteryQuiz(teacher, room, List.of(firstTopic, secondTopic));
+    var first = submitMastery(student, quiz, i -> false, false);
+    var last = submitMastery(student, quiz, i -> true, false);
+    jdbc.update("update attempts set submitted_at = (select submitted_at from attempts where id = ?) where id = ?",
+        first.get("id").asLong(), last.get("id").asLong());
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    String reportPath = "/api/students/" + studentId + "/report";
+    var report = getJson(reportPath, teacher);
+    assertEquals(List.of(first.get("id"), last.get("id")),
+        List.of(report.at("/attempts/0/id"), report.at("/attempts/1/id")));
+    assertDashboardMastery(report, firstTopic, 100, "STRONG");
+    assertDashboardMastery(report, secondTopic, 100, "STRONG");
+    assertEquals(report, getJson(path, teacher).at("/students/0"));
+
+    var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.hibernate.SQL");
+    var previousLevel = logger.getLevel();
+    var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+    try {
+      assertEquals(1, getJson(path, teacher).get("students").size());
+      assertEquals(9, selectCount(appender.list));
+      masteryClassroom(teacher, student, peer);
+      for (int i = 0; i < 3; i++) submitMastery(student, quiz, answer -> false, false);
+      appender.list.clear();
+      var expanded = getJson(path, teacher);
+      assertEquals(2, expanded.get("students").size());
+      assertEquals(5, expanded.at("/students/0/attempts").size());
+      assertTrue(expanded.at("/students/1/attempts").isEmpty());
+      assertEquals(9, selectCount(appender.list));
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(previousLevel);
+      appender.stop();
+    }
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    jdbc.update("update users set role = 'STUDENT' where id = ?", teacherId);
+    mvc.perform(get(path).cookie(teacher)).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void concurrentTeacherDashboardsKeepAuthorizedRostersSeparate() throws Exception {
+    var firstTeacher = registerSubmissionUser(Role.TEACHER);
+    var secondTeacher = registerSubmissionUser(Role.TEACHER);
+    var firstStudent = registerSubmissionUser(Role.STUDENT);
+    var secondStudent = registerSubmissionUser(Role.STUDENT);
+    masteryClassroom(firstTeacher, firstStudent);
+    masteryClassroom(secondTeacher, secondStudent);
+    var firstId = getJson("/api/auth/me", firstStudent).get("id");
+    var secondId = getJson("/api/auth/me", secondStudent).get("id");
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      var first = pool.submit(() -> {
+        barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        return getJson("/api/dashboards/teacher", firstTeacher);
+      });
+      var second = pool.submit(() -> {
+        barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        return getJson("/api/dashboards/teacher", secondTeacher);
+      });
+      var firstResult = first.get(20, java.util.concurrent.TimeUnit.SECONDS).get("students");
+      var secondResult = second.get(20, java.util.concurrent.TimeUnit.SECONDS).get("students");
+      assertEquals(1, firstResult.size());
+      assertEquals(1, secondResult.size());
+      assertEquals(firstId, firstResult.at("/0/student/id"));
+      assertEquals(secondId, secondResult.at("/0/student/id"));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void studentDashboardUsesBoundedSelectsAcrossAttemptHistoryAndTiedTimestamps() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long room = masteryClassroom(teacher, student);
+    long otherRoom = masteryClassroom(otherTeacher, student);
+    long root = assessmentTopic(teacher);
+    long child = assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "Student Bench Child " + UUID.randomUUID(), "prerequisiteIds", List.of(root)),
+        200).get("id").asLong();
+    long foreignTopic = assessmentTopic(otherTeacher);
+    mh4Material(teacher, root, "Root lesson");
+    mh4Material(teacher, child, "Child lesson");
+    mh4Material(otherTeacher, foreignTopic, "Foreign lesson");
+    var archivedMaterial = mh4Material(teacher, child, "Archived lesson").get("id").asLong();
+    assessmentRequest(delete("/api/materials/" + archivedMaterial), teacher, null, 200);
+
+    var quiz = masteryQuiz(teacher, room, List.of(root, root, child, child));
+    var mini = mh4MiniQuiz(teacher, room, child, true);
+    var foreignQuiz = masteryQuiz(otherTeacher, otherRoom, List.of(foreignTopic));
+    var archivedQuiz = masteryQuiz(teacher, room, List.of(root));
+
+    String studentPath = "/api/dashboards/student";
+    var emptyHolder = new JsonNode[1];
+    assertEquals(5, measureSelects(() -> emptyHolder[0] = getJson(studentPath, student)));
+    var empty = emptyHolder[0];
+    assertEquals(getJson("/api/progress", student), empty);
+    assertTrue(empty.get("attempts").isEmpty());
+    assertTrue(empty.get("mastery").isEmpty());
+    assertTrue(empty.get("gaps").isEmpty());
+    assertTrue(empty.get("recommendations").isEmpty());
+
+    var archivedAttempt = submitMastery(student, archivedQuiz, i -> false, true);
+    assessmentRequest(delete("/api/assessments/" + archivedQuiz.get("id").asLong()), teacher, null, 200);
+    var first = submitMastery(student, quiz, i -> false, true);
+    var second = submitMastery(student, mini, i -> true, false);
+    var foreign = submitMastery(student, foreignQuiz, i -> false, true);
+    // Tie second attempt timestamp to first; higher attempt id (second) must win child mastery.
+    jdbc.update("update attempts set submitted_at = (select submitted_at from attempts where id = ?) where id = ?",
+        first.get("id").asLong(), second.get("id").asLong());
+    var refreshed = assessmentRequest(post("/api/recommendations/refresh"), student, null, 200);
+    assertFalse(refreshed.isEmpty());
+    assessmentRequest(patch("/api/recommendations/" + refreshed.get(0).get("id").asLong()),
+        student, Map.of("done", true), 200);
+
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    String reportPath = "/api/students/" + studentId + "/report";
+    var reportHolder = new JsonNode[1];
+    assertEquals(7, measureSelects(() -> reportHolder[0] = getJson(studentPath, student)));
+    var report = reportHolder[0];
+    assertEquals(report, getJson("/api/progress", student));
+    assertEquals(List.of(archivedAttempt.get("id"), first.get("id"), second.get("id"), foreign.get("id")),
+        java.util.stream.StreamSupport.stream(report.get("attempts").spliterator(), false)
+            .map(a -> a.get("id")).toList());
+    assertDashboardMastery(report, root, 0, "NEEDS_PRACTICE");
+    assertDashboardMastery(report, child, 100, "STRONG");
+    assertDashboardMastery(report, foreignTopic, 0, "NEEDS_PRACTICE");
+    assertEquals(2, measureSelects(() -> assertEquals(report.get("gaps"), getJson("/api/gaps", student))));
+    assertEquals(2, measureSelects(() ->
+        assertEquals(report.get("recommendations"), getJson("/api/recommendations", student))));
+    assertEquals(1L, java.util.stream.StreamSupport.stream(report.get("recommendations").spliterator(), false)
+        .filter(r -> "DONE".equals(r.get("status").asText())).count());
+    assertDashboardPrivateFields(report);
+
+    var teacherHolder = new JsonNode[1];
+    assertEquals(9, measureSelects(() -> teacherHolder[0] = getJson(reportPath, teacher)));
+    assertEquals(3, teacherHolder[0].get("attempts").size());
+    assertEquals(Set.of(root, child), dashboardIds(teacherHolder[0].get("mastery"), "topicId"));
+
+    for (int i = 0; i < 11; i++) {
+      submitMastery(student, quiz, idx -> idx % 2 == 0, i % 2 == 0);
+    }
+    assertEquals(7, measureSelects(() -> reportHolder[0] = getJson(studentPath, student)));
+    assertEquals(15, reportHolder[0].get("attempts").size());
+    assertEquals(9, measureSelects(() -> teacherHolder[0] = getJson(reportPath, teacher)));
+    assertEquals(14, teacherHolder[0].get("attempts").size());
+  }
+
+  @Test
+  void focusedReadsPreserveFiltersOrderingAndConstantQueriesAcrossAttemptHistory() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    long room = masteryClassroom(teacher, student);
+    long topic = assessmentTopic(teacher);
+    var quiz = masteryQuiz(teacher, room, List.of(topic));
+    long quizId = quiz.get("id").asLong();
+    long material = mh4Material(teacher, topic, "Active guide").get("id").asLong();
+    long archived = mh4Material(teacher, topic, "Archived guide").get("id").asLong();
+    assessmentRequest(delete("/api/materials/" + archived), teacher, null, 200);
+    var empty = json.readTree("[]");
+    assertFocusedSections(student, empty, empty);
+
+    var attempt = submitMastery(student, quiz, i -> false, true);
+    long attemptId = attempt.get("id").asLong();
+    var generated = getJson("/api/dashboards/student", student);
+    var gaps = generated.get("gaps");
+    assertEquals(2, gaps.size());
+    long activeGap = gaps.get(0).get("id").asLong();
+    long otherGap = gaps.get(1).get("id").asLong();
+    jdbc.update("update learning_gaps set status = 'RESOLVED' where id = ?", otherGap);
+    jdbc.update("delete from recommendations where student_id = ?", studentId);
+    insertFocusedRecommendation(studentId, activeGap, material, 2, "DONE", "First tied priority");
+    insertFocusedRecommendation(studentId, activeGap, material, 1, "PENDING", "Highest priority");
+    insertFocusedRecommendation(studentId, activeGap, material, 2, null, "Second tied priority");
+    insertFocusedRecommendation(studentId, activeGap, material, 0, "RESOLVED", "Resolved path");
+    insertFocusedRecommendation(studentId, otherGap, material, 0, "PENDING", "Resolved gap");
+    insertFocusedRecommendation(studentId, activeGap, archived, 0, "PENDING", "Archived guide");
+
+    int previous = 1;
+    for (int count : List.of(1, 5, 10, 25, 100)) {
+      for (int i = previous; i < count; i++) {
+        jdbc.update("""
+            insert into attempts (assessment_id, student_id, submitted_at, submission_key,
+                                  payload_hash, total_score)
+            values (?, ?, current_timestamp, ?, ?, 0)
+            """, quizId, studentId, "focused-" + i, "0".repeat(64));
+      }
+      previous = count;
+      var dashboard = getJson("/api/dashboards/student", student);
+      assertEquals(count, dashboard.get("attempts").size());
+      var visibleGaps = dashboard.get("gaps");
+      var visiblePaths = dashboard.get("recommendations");
+      assertEquals(1, visibleGaps.size());
+      assertEquals(activeGap, visibleGaps.at("/0/id").asLong());
+      assertEquals(attemptId, visibleGaps.at("/0/attemptId").asLong());
+      assertEquals(3, visiblePaths.size());
+      assertEquals("Highest priority", visiblePaths.at("/0/explanation").asText());
+      assertEquals("First tied priority", visiblePaths.at("/1/explanation").asText());
+      assertEquals("DONE", visiblePaths.at("/1/status").asText());
+      assertEquals("Second tied priority", visiblePaths.at("/2/explanation").asText());
+      assertTrue(visiblePaths.at("/2/status").isNull());
+      assertFocusedSections(student, visibleGaps, visiblePaths);
+    }
+  }
+
+  private void assertFocusedSections(Cookie student, JsonNode gaps, JsonNode paths) throws Exception {
+    assertEquals(2, measureSelects(() -> assertEquals(gaps, getJson("/api/gaps", student))));
+    assertEquals(2, measureSelects(() -> assertEquals(paths, getJson("/api/recommendations", student))));
+  }
+
+  private void insertFocusedRecommendation(
+      long student, long gap, long material, int priority, String state, String explanation) {
+    jdbc.update("""
+        insert into recommendations (student_id, gap_id, material_id, order_index, status, explanation)
+        values (?, ?, ?, ?, ?, ?)
+        """, student, gap, material, priority, state, explanation);
+  }
+
+  @Test
+  void concurrentStudentDashboardsKeepReportsAndIdentitiesIsolated() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var firstStudent = registerSubmissionUser(Role.STUDENT);
+    var secondStudent = registerSubmissionUser(Role.STUDENT);
+    long room = masteryClassroom(teacher, firstStudent, secondStudent);
+    long topic = assessmentTopic(teacher);
+    mh4Material(teacher, topic, "Shared topic guide");
+    var quiz = masteryQuiz(teacher, room, List.of(topic, topic));
+    submitMastery(firstStudent, quiz, i -> true, false);
+    submitMastery(secondStudent, quiz, i -> false, true);
+    var firstId = getJson("/api/auth/me", firstStudent).get("id");
+    var secondId = getJson("/api/auth/me", secondStudent).get("id");
+
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      var firstTask = pool.submit(() -> {
+        for (int round = 0; round < 5; round++) {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          var report = getJson("/api/dashboards/student", firstStudent);
+          assertEquals(firstId, report.at("/student/id"));
+          assertEquals(1, report.get("attempts").size());
+          assertEquals(100.0, report.at("/mastery/0/scorePercent").asDouble());
+          assertTrue(report.get("gaps").isEmpty());
+          assertEquals(report.get("gaps"), getJson("/api/gaps", firstStudent));
+          assertEquals(report.get("recommendations"), getJson("/api/recommendations", firstStudent));
+          assertNull(org.springframework.security.core.context.SecurityContextHolder.getContext()
+              .getAuthentication());
+        }
+        return null;
+      });
+      var secondTask = pool.submit(() -> {
+        for (int round = 0; round < 5; round++) {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          var report = getJson("/api/dashboards/student", secondStudent);
+          assertEquals(secondId, report.at("/student/id"));
+          assertEquals(1, report.get("attempts").size());
+          assertEquals(0.0, report.at("/mastery/0/scorePercent").asDouble());
+          assertEquals(2, report.get("gaps").size());
+          assertFalse(report.get("recommendations").isEmpty());
+          assertEquals(report.get("gaps"), getJson("/api/gaps", secondStudent));
+          assertEquals(report.get("recommendations"), getJson("/api/recommendations", secondStudent));
+          assertNull(org.springframework.security.core.context.SecurityContextHolder.getContext()
+              .getAuthentication());
+        }
+        return null;
+      });
+      firstTask.get(20, java.util.concurrent.TimeUnit.SECONDS);
+      secondTask.get(20, java.util.concurrent.TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  @Test
+  void studentDashboardEnforcesAuthTokensAndDatabaseRoleSemantics() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    String token = student.getValue();
+    int sigStart = token.lastIndexOf('.') + 1;
+    var tampered = new Cookie(student.getName(),
+        token.substring(0, sigStart) + (token.charAt(sigStart) == 'A' ? 'B' : 'A')
+            + token.substring(sigStart + 1));
+    var past = Instant.now().minusSeconds(3600);
+    var expired = new Cookie(student.getName(), jwtEncoder.encode(
+        org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+            org.springframework.security.oauth2.jwt.JwsHeader.with(
+                org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),
+            org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+                .subject(String.valueOf(studentId))
+                .issuedAt(past.minusSeconds(3600))
+                .expiresAt(past)
+                .claim("role", "STUDENT")
+                .claim("tv", 0)
+                .build())).getTokenValue());
+
+    for (String path : List.of("/api/dashboards/student", "/api/progress", "/api/gaps", "/api/recommendations")) {
+      mvc.perform(get(path)).andExpect(status().isUnauthorized());
+      mvc.perform(get(path).cookie(tampered)).andExpect(status().isUnauthorized());
+      mvc.perform(get(path).cookie(expired)).andExpect(status().isUnauthorized());
+      mvc.perform(get(path).cookie(teacher)).andExpect(status().isForbidden());
+    }
+
+    jdbc.update("update users set token_version = coalesce(token_version, 0) + 1 where id = ?", studentId);
+    mvc.perform(get("/api/dashboards/student").cookie(student)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/progress").cookie(student)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/gaps").cookie(student)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/recommendations").cookie(student)).andExpect(status().isUnauthorized());
+
+    var roleChanged = registerSubmissionUser(Role.STUDENT);
+    long changedId = getJson("/api/auth/me", roleChanged).get("id").asLong();
+    jdbc.update("update users set role = 'TEACHER' where id = ?", changedId);
+    mvc.perform(get("/api/dashboards/student").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/progress").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/gaps").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/recommendations").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/dashboards/teacher").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    var refreshedSession = new Cookie(roleChanged.getName(),
+        authService.token(users.findById(changedId).orElseThrow()));
+    mvc.perform(get("/api/dashboards/teacher").cookie(refreshedSession)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/student").cookie(refreshedSession)).andExpect(status().isForbidden());
+  }
+
+  private long measureSelects(ThrowingRunnable action) throws Exception {
+    var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.hibernate.SQL");
+    var previousLevel = logger.getLevel();
+    var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+    try {
+      action.run();
+      long selects = selectCount(appender.list);
+      assertEquals(selects, appender.list.size(), "Measured reads must execute only SELECT statements");
+      return selects;
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(previousLevel);
+      appender.stop();
+    }
+  }
+
+  @FunctionalInterface
+  private interface ThrowingRunnable {
+    void run() throws Exception;
+  }
+
+  private static long selectCount(List<ch.qos.logback.classic.spi.ILoggingEvent> events) {
+    return events.stream()
+        .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+        .filter(sql -> sql.stripLeading().toLowerCase(Locale.ROOT).startsWith("select "))
+        .count();
+  }
+
+  @Test
+  void roleMismatchInvalidatesOutdatedJwtUntilUserReauthenticates() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long room = masteryClassroom(teacher);
+    createListAssessment(teacher, room, assessmentTopic(teacher), false, 1);
+    var profile = getJson("/api/auth/me", teacher);
+    assertEquals("TEACHER", profile.get("role").asText());
+    assertEquals(1, getJson("/api/assessments", teacher).size());
+
+    long teacherId = profile.get("id").asLong();
+    jdbc.update("update users set role = ? where id = ?", "STUDENT", teacherId);
+    mvc.perform(get("/api/auth/me").cookie(teacher)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(teacher)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/dashboards/student").cookie(teacher)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/dashboards/teacher").cookie(teacher)).andExpect(status().isUnauthorized());
+
+    var reauthenticated = new Cookie(teacher.getName(),
+        authService.token(users.findById(teacherId).orElseThrow()));
+    assertEquals("STUDENT", getJson("/api/auth/me", reauthenticated).get("role").asText());
+    assertTrue(getJson("/api/assessments", reauthenticated).isEmpty());
+    mvc.perform(get("/api/dashboards/student").cookie(reauthenticated)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/teacher").cookie(reauthenticated)).andExpect(status().isForbidden());
+  }
+
+  @Test
+  void roleDowngradeAndPromotionPreventUnauthorizedReadsAndMutations() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var enrolledStudent = registerSubmissionUser(Role.STUDENT);
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    long enrolledId = getJson("/api/auth/me", enrolledStudent).get("id").asLong();
+    long room = masteryClassroom(teacher, enrolledStudent);
+    long topic = assessmentTopic(teacher);
+    var quiz = masteryQuiz(teacher, room, List.of(topic));
+    long quizId = quiz.get("id").asLong();
+    String joinCode = getJson("/api/classes", teacher).get(0).get("joinCode").asText();
+
+    long classCountBefore = jdbc.queryForObject("select count(*) from class_rooms", Long.class);
+    long topicCountBefore = jdbc.queryForObject("select count(*) from topics", Long.class);
+    long assessmentCountBefore = jdbc.queryForObject("select count(*) from assessments", Long.class);
+    long materialCountBefore = jdbc.queryForObject("select count(*) from learning_materials", Long.class);
+    long enrollmentCountBefore = jdbc.queryForObject("select count(*) from enrollments", Long.class);
+    long attemptCountBefore = attempts.count();
+
+    // Downgrade teacher -> STUDENT: stale TEACHER JWT must fail all teacher reads & mutations with 401.
+    jdbc.update("update users set role = 'STUDENT' where id = ?", teacherId);
+    for (String path : List.of("/api/dashboards/teacher", "/api/students/" + enrolledId + "/report")) {
+      mvc.perform(get(path).cookie(teacher)).andExpect(status().isUnauthorized());
+    }
+    assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Blocked class"), 401);
+    assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "Blocked topic", "prerequisiteIds", List.of()), 401);
+    assessmentRequest(put("/api/topics/" + topic), teacher,
+        Map.of("name", "Blocked edit", "prerequisiteIds", List.of()), 401);
+    assessmentRequest(post("/api/assessments"), teacher, Map.of(
+        "title", "Blocked quiz", "classRoomId", room, "miniQuiz", true, "topicId", topic,
+        "published", true, "questions", List.of(assessmentQuestion(topic, "EASY"))), 401);
+    assessmentRequest(delete("/api/assessments/" + quizId), teacher, null, 401);
+    assessmentRequest(post("/api/materials"), teacher,
+        Map.of("topicId", topic, "title", "Blocked", "type", "LESSON", "urlOrContent", "Notes"), 401);
+
+    // Promote student -> TEACHER: stale STUDENT JWT must not access student or teacher endpoints.
+    jdbc.update("update users set role = 'TEACHER' where id = ?", studentId);
+    for (String path : List.of("/api/dashboards/student", "/api/progress", "/api/dashboards/teacher")) {
+      mvc.perform(get(path).cookie(student)).andExpect(status().isUnauthorized());
+    }
+    assessmentRequest(post("/api/classes/join"), student, Map.of("code", joinCode), 401);
+    assessmentRequest(post("/api/classes"), student, Map.of("name", "Blocked promotion class"), 401);
+    assessmentRequest(post("/api/topics"), student,
+        Map.of("name", "Blocked promotion topic", "prerequisiteIds", List.of()), 401);
+    assessmentRequest(post("/api/attempts"), student, Map.of(
+        "assessmentId", quizId, "submissionKey", UUID.randomUUID().toString(),
+        "answers", List.of(Map.of(
+            "questionId", quiz.at("/questions/0/id").asLong(),
+            "optionId", quiz.at("/questions/0/options/0/id").asLong(),
+            "confidence", "VERY_SURE"))), 401);
+
+    assertEquals(classCountBefore, jdbc.queryForObject("select count(*) from class_rooms", Long.class));
+    assertEquals(topicCountBefore, jdbc.queryForObject("select count(*) from topics", Long.class));
+    assertEquals(assessmentCountBefore, jdbc.queryForObject("select count(*) from assessments", Long.class));
+    assertEquals(materialCountBefore, jdbc.queryForObject("select count(*) from learning_materials", Long.class));
+    assertEquals(enrollmentCountBefore, jdbc.queryForObject("select count(*) from enrollments", Long.class));
+    assertEquals(attemptCountBefore, attempts.count());
+
+    // Re-authenticating grants only the new database role's permissions.
+    var promotedSession = new Cookie(student.getName(),
+        authService.token(users.findById(studentId).orElseThrow()));
+    mvc.perform(get("/api/dashboards/teacher").cookie(promotedSession)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/student").cookie(promotedSession)).andExpect(status().isForbidden());
+    assessmentRequest(post("/api/classes"), promotedSession, Map.of("name", "Promoted Teacher Class"), 200);
+    assessmentRequest(post("/api/classes/join"), promotedSession, Map.of("code", joinCode), 403);
+
+    var downgradedSession = new Cookie(teacher.getName(),
+        authService.token(users.findById(teacherId).orElseThrow()));
+    mvc.perform(get("/api/dashboards/student").cookie(downgradedSession)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/teacher").cookie(downgradedSession)).andExpect(status().isForbidden());
+    assessmentRequest(post("/api/classes"), downgradedSession, Map.of("name", "Still Forbidden"), 403);
+  }
+
+  @Test
+  void missingMalformedAndUnknownRoleClaimsAreRejectedBeforeControllers() throws Exception {
+    var student = registerSubmissionUser(Role.STUDENT);
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    Instant now = Instant.now();
+
+    var invalidRoleTokens = new ArrayList<Cookie>();
+    for (Object badRole : Arrays.asList(null, "", "ADMIN", "student", "TEACHER", 123, List.of("STUDENT"))) {
+      var claims = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+          .subject(String.valueOf(studentId))
+          .issuedAt(now)
+          .expiresAt(now.plusSeconds(3600))
+          .claim("tv", 0);
+      if (badRole != null) {
+        claims.claim("role", badRole);
+      }
+      String jwt = jwtEncoder.encode(
+          org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+              org.springframework.security.oauth2.jwt.JwsHeader.with(
+                  org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),
+              claims.build())).getTokenValue();
+      invalidRoleTokens.add(new Cookie(student.getName(), jwt));
+    }
+    String mismatchedTeacher = jwtEncoder.encode(
+        org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+            org.springframework.security.oauth2.jwt.JwsHeader.with(
+                org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),
+            org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+                .subject(String.valueOf(teacherId))
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(3600))
+                .claim("role", "STUDENT")
+                .claim("tv", 0)
+                .build())).getTokenValue();
+    invalidRoleTokens.add(new Cookie(teacher.getName(), mismatchedTeacher));
+
+    for (String invalidClaim : List.of("expiration", "missingVersion", "overflowedVersion",
+        "fractionalVersion", "stringVersion")) {
+      var claims = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+          .subject(String.valueOf(studentId)).issuedAt(now).claim("role", "STUDENT");
+      if (!invalidClaim.equals("expiration")) claims.expiresAt(now.plusSeconds(3600));
+      switch (invalidClaim) {
+        case "expiration" -> claims.claim("tv", 0);
+        case "overflowedVersion" -> claims.claim("tv", 4_294_967_296L);
+        case "fractionalVersion" -> claims.claim("tv", 0.5);
+        case "stringVersion" -> claims.claim("tv", "0");
+        default -> { }
+      }
+      String jwt = jwtEncoder.encode(org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+          org.springframework.security.oauth2.jwt.JwsHeader.with(
+              org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),
+          claims.build())).getTokenValue();
+      invalidRoleTokens.add(new Cookie(student.getName(), jwt));
+    }
+
+    long classesBefore = jdbc.queryForObject("select count(*) from class_rooms", Long.class);
+    for (Cookie badCookie : invalidRoleTokens) {
+      for (String path : List.of("/api/auth/me", "/api/assessments",
+          "/api/dashboards/student", "/api/dashboards/teacher")) {
+        mvc.perform(get(path).cookie(badCookie)).andExpect(status().isUnauthorized());
+      }
+      assessmentRequest(post("/api/classes"), badCookie, Map.of("name", "Should fail"), 401);
+    }
+    assertEquals(classesBefore, jdbc.queryForObject("select count(*) from class_rooms", Long.class));
+  }
+
+  @Test
+  void mutationLockRevalidatesAnAlreadyAuthenticatedRequestAfterACommittedChange() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var profile = getJson("/api/auth/me", teacher);
+    long id = profile.get("id").asLong();
+    var identity = new com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount(
+        id, profile.get("name").asText(), profile.get("email").asText(), Role.TEACHER, 0);
+    var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+    context.setAuthentication(org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+        .authenticated(identity, null, identity.getAuthorities()));
+    var input = new com.csit321g1.thebackburners.gapmap.dto.Dtos.ClassInput("Blocked in-flight write");
+    long before = jdbc.queryForObject(
+        "select count(*) from class_rooms where teacher_id = ?", Long.class, id);
+    try {
+      org.springframework.security.core.context.SecurityContextHolder.setContext(context);
+      jdbc.update("update users set role = 'STUDENT' where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> catalog.createClass(input));
+      jdbc.update("update users set role = 'TEACHER', token_version = 1 where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> catalog.createClass(input));
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+    assertEquals(before, jdbc.queryForObject(
+        "select count(*) from class_rooms where teacher_id = ?", Long.class, id));
+  }
+
+  @Test
+  void concurrentRoleDowngradePreventsPostCommitMutations() throws Exception {
+    for (int round = 0; round < 5; round++) {
+      var teacher = registerSubmissionUser(Role.TEACHER);
+      long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
+      var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      try {
+        var downgrade = pool.submit(() -> {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          jdbc.update("update users set role = 'STUDENT' where id = ?", teacherId);
+          return null;
+        });
+        var createAttempt = pool.submit(() -> {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          return mvc.perform(post("/api/classes")
+                  .cookie(teacher)
+                  .header("Origin", origin)
+                  .contentType("application/json")
+                  .content("{\"name\":\"Concurrent Class\"}"))
+              .andReturn()
+              .getResponse()
+              .getStatus();
+        });
+        downgrade.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        int status = createAttempt.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(status == 200 || status == 401 || status == 403,
+            "Unexpected concurrent status: " + status);
+        // After the downgrade has committed, every subsequent request with the old JWT must return 401.
+        assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Post-downgrade"), 401);
+        mvc.perform(get("/api/dashboards/teacher").cookie(teacher)).andExpect(status().isUnauthorized());
+      } finally {
+        pool.shutdownNow();
+      }
+    }
+  }
+
+  @Test
+  void missingAccountAndTamperedSignatureAreRejectedBeforeIdentityReuse() throws Exception {
+    var student = registerSubmissionUser(Role.STUDENT);
+    long id = getJson("/api/auth/me", student).get("id").asLong();
+    String token = student.getValue();
+    int signatureStart = token.lastIndexOf('.') + 1;
+    char replacement = token.charAt(signatureStart) == 'A' ? 'B' : 'A';
+    var tampered = new Cookie(student.getName(),
+        token.substring(0, signatureStart) + replacement + token.substring(signatureStart + 1));
+    var nonexistent = new User();
+    nonexistent.id = Long.MAX_VALUE;
+    nonexistent.role = Role.STUDENT;
+    var missing = new Cookie(student.getName(), authService.token(nonexistent));
+    mvc.perform(get("/api/auth/me").cookie(tampered)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(tampered)).andExpect(status().isUnauthorized());
+    jdbc.update("delete from users where id = ?", id);
+    for (var rejected : List.of(missing, student)) {
+      mvc.perform(get("/api/auth/me").cookie(rejected)).andExpect(status().isUnauthorized());
+      mvc.perform(get("/api/assessments").cookie(rejected)).andExpect(status().isUnauthorized());
+    }
+  }
+
+  @Test
+  void concurrentRequestsKeepEachIdentityIsolatedAndClearTheSecurityContext() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long room = masteryClassroom(teacher);
+    createListAssessment(teacher, room, assessmentTopic(teacher), false, 1);
+    var teacherProfile = getJson("/api/auth/me", teacher);
+    var studentProfile = getJson("/api/auth/me", student);
+    assertNotEquals(teacherProfile.get("id"), studentProfile.get("id"));
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      var teacherRequest = pool.submit(
+          () -> assertRequestIdentity(teacher, teacherProfile, 1, barrier));
+      var studentRequest = pool.submit(
+          () -> assertRequestIdentity(student, studentProfile, 0, barrier));
+      teacherRequest.get(20, java.util.concurrent.TimeUnit.SECONDS);
+      studentRequest.get(20, java.util.concurrent.TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private Void assertRequestIdentity(Cookie caller, JsonNode profile, int assessmentCount,
+      java.util.concurrent.CyclicBarrier barrier) throws Exception {
+    for (int i = 0; i < 5; i++) {
+      barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+      assertEquals(profile, getJson("/api/auth/me", caller));
+      assertEquals(assessmentCount, getJson("/api/assessments", caller).size());
+      assertNull(org.springframework.security.core.context.SecurityContextHolder.getContext()
+          .getAuthentication());
+      mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+    }
+    return null;
   }
 
   private boolean assessmentListed(Cookie caller, long id) throws Exception {
@@ -1706,6 +2486,234 @@ class WorkflowIntegrationTest {
         .andExpect(status().isBadRequest());
   }
 
+  private static final String CHANGE_PASSWORD = "/api/auth/change-password";
+  private static final String INITIAL_PASSWORD = "GapMap123!";
+  private static final String REPLACEMENT_PASSWORD = "Replacement123!";
+
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void passwordChangeRotatesEverySessionAndInvalidatesOutstandingResetLinks(CapturedOutput output)
+      throws Exception {
+    var original = registerSubmissionUser(Role.STUDENT);
+    var profile = getJson("/api/auth/me", original);
+    long id = profile.get("id").asLong();
+    String email = profile.get("email").asText();
+    var other = registerSubmissionUser(Role.STUDENT);
+    long otherId = getJson("/api/auth/me", other).get("id").asLong();
+    var before = users.findById(id).orElseThrow();
+    var otherBefore = users.findById(otherId).orElseThrow();
+    assertNull(before.tokenVersion);
+    var otherSession = sessionFor(before, Instant.now().minusSeconds(10), Role.STUDENT);
+    assertNotEquals(original.getValue(), otherSession.getValue());
+    assertEquals(profile, getJson("/api/auth/me", otherSession));
+    String resetLink = insertPasswordReset(id);
+    String replacement = "é".repeat(36);
+    var request = Map.of("currentPassword", INITIAL_PASSWORD, "newPassword", replacement, "userId", otherId);
+    var changed = mvc.perform(post(CHANGE_PASSWORD).cookie(original).header("Origin", origin)
+            .contentType("application/json").content(json.writeValueAsString(request)))
+        .andExpect(status().isOk()).andReturn();
+    assertEquals(profile, json.readTree(changed.getResponse().getContentAsByteArray()));
+    String header = changed.getResponse().getHeader("Set-Cookie");
+    for (String flag : List.of("HttpOnly", "SameSite=Strict", "Path=/api", "Max-Age=28800")) {
+      assertTrue(header.contains(flag));
+    }
+    var fresh = cookieOf(changed);
+    var after = users.findById(id).orElseThrow();
+    assertEquals(before.version() + 1, after.version());
+    assertNotEquals(before.passwordHash, after.passwordHash);
+    assertTrue(passwords.matches(replacement, after.passwordHash));
+    assertEquals(otherBefore.passwordHash, users.findById(otherId).orElseThrow().passwordHash);
+    assertEquals(otherBefore.version(), users.findById(otherId).orElseThrow().version());
+    for (var stale : List.of(original, otherSession)) {
+      mvc.perform(get("/api/auth/me").cookie(stale)).andExpect(status().isUnauthorized());
+      mvc.perform(get("/api/gaps").cookie(stale)).andExpect(status().isUnauthorized());
+      mvc.perform(get("/api/recommendations").cookie(stale)).andExpect(status().isUnauthorized());
+      assessmentRequest(post(CHANGE_PASSWORD), stale, request, 401);
+    }
+    assertEquals(profile, getJson("/api/auth/me", fresh));
+    assertEquals(otherId, getJson("/api/auth/me", other).get("id").asLong());
+    send("/api/auth/login", Map.of("email", email, "password", INITIAL_PASSWORD), 401);
+    send("/api/auth/login", Map.of("email", email, "password", replacement), 200);
+    send("/api/auth/reset-password", Map.of("token", resetLink, "password", "Another123!"), 400);
+    assertFalse(output.getAll().contains(INITIAL_PASSWORD));
+    assertFalse(output.getAll().contains(replacement));
+    assertFalse(output.getAll().contains(after.passwordHash));
+  }
+
+  @Test
+  void passwordChangeRejectsInvalidInputsAndSessionsWithoutChangingAccount() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long id = getJson("/api/auth/me", teacher).get("id").asLong();
+    var before = users.findById(id).orElseThrow();
+    var request = passwordChangeBody(REPLACEMENT_PASSWORD);
+    assessmentRequest(post(CHANGE_PASSWORD), null, request, 401);
+    for (var invalid : List.of(
+        Map.of("newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", INITIAL_PASSWORD),
+        Map.of("currentPassword", true, "newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", INITIAL_PASSWORD, "newPassword", 12345678),
+        Map.of("currentPassword", "    ", "newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", "incorrect", "newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", "x".repeat(73), "newPassword", REPLACEMENT_PASSWORD),
+        passwordChangeBody("short"), passwordChangeBody(" ".repeat(8)),
+        passwordChangeBody("é".repeat(37)), passwordChangeBody(INITIAL_PASSWORD))) {
+      var response = mvc.perform(post(CHANGE_PASSWORD).cookie(teacher).header("Origin", origin)
+              .contentType("application/json").content(json.writeValueAsString(invalid)))
+          .andExpect(status().isBadRequest()).andReturn().getResponse();
+      assertNull(response.getHeader("Set-Cookie"));
+      assertFalse(response.getContentAsString().contains(INITIAL_PASSWORD));
+      assertFalse(response.getContentAsString().contains(REPLACEMENT_PASSWORD));
+      assertFalse(response.getContentAsString().contains(before.passwordHash));
+      if ("incorrect".equals(invalid.get("currentPassword"))) {
+        assertEquals("Current password is incorrect",
+            json.readTree(response.getContentAsByteArray()).get("message").asText());
+      }
+    }
+    for (var invalidOrigin : List.of("", "https://other.example.test")) {
+      var call = post(CHANGE_PASSWORD).cookie(teacher).contentType("application/json")
+          .content(json.writeValueAsString(request));
+      if (!invalidOrigin.isEmpty()) call.header("Origin", invalidOrigin);
+      mvc.perform(call).andExpect(status().isForbidden());
+    }
+    var expired = sessionFor(before, Instant.now().minusSeconds(7200), Role.TEACHER);
+    var mismatch = sessionFor(before, Instant.now(), Role.STUDENT);
+    String token = teacher.getValue();
+    int signature = token.lastIndexOf('.') + 1;
+    var invalidSignature = new Cookie(teacher.getName(), token.substring(0, signature)
+        + (token.charAt(signature) == 'A' ? 'B' : 'A') + token.substring(signature + 1));
+    for (var invalid : List.of(expired, mismatch, invalidSignature)) {
+      assessmentRequest(post(CHANGE_PASSWORD), invalid, request, 401);
+    }
+    var after = users.findById(id).orElseThrow();
+    assertEquals(before.passwordHash, after.passwordHash);
+    assertEquals(before.tokenVersion, after.tokenVersion);
+  }
+
+  @Test
+  void concurrentPasswordChangesAndResetRedemptionHaveOneWinner() throws Exception {
+    for (boolean raceReset : List.of(false, true)) {
+      var teacher = registerSubmissionUser(Role.TEACHER);
+      long id = getJson("/api/auth/me", teacher).get("id").asLong();
+      String resetLink = insertPasswordReset(id);
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
+      var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      try {
+        var first = pool.submit(() -> passwordRaceRequest(barrier, CHANGE_PASSWORD, teacher,
+            passwordChangeBody(REPLACEMENT_PASSWORD)));
+        var second = pool.submit(() -> passwordRaceRequest(barrier,
+            raceReset ? "/api/auth/reset-password" : CHANGE_PASSWORD, teacher,
+            raceReset ? Map.of("token", resetLink, "password", "Competing123!")
+                : passwordChangeBody("Competing123!")));
+        var left = first.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        var right = second.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        boolean changeWon = left.getResponse().getStatus() == 200;
+        assertNotEquals(changeWon, right.getResponse().getStatus() == 200);
+        var rejected = changeWon ? right.getResponse() : left.getResponse();
+        assertTrue(Set.of(400, 401, 403).contains(rejected.getStatus()));
+        assertNull(rejected.getHeader("Set-Cookie"));
+        var account = users.findById(id).orElseThrow();
+        assertEquals(1, account.version());
+        assertTrue(passwords.matches(changeWon ? REPLACEMENT_PASSWORD : "Competing123!", account.passwordHash));
+        if (changeWon || !raceReset) {
+          assertEquals(id, getJson("/api/auth/me", cookieOf(changeWon ? left : right)).get("id").asLong());
+        }
+        mvc.perform(get("/api/auth/me").cookie(teacher)).andExpect(status().isUnauthorized());
+        assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Stale session"), 401);
+        send("/api/auth/reset-password", Map.of("token", resetLink, "password", "Another123!"), 400);
+      } finally {
+        pool.shutdownNow();
+      }
+    }
+  }
+
+  @Test
+  void passwordChangeRollsBackAndRevalidatesRoleVersionAndDeletedAccounts() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long id = getJson("/api/auth/me", teacher).get("id").asLong();
+    var before = users.findById(id).orElseThrow();
+    String resetLink = insertPasswordReset(id);
+    var principal = new com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount(
+        id, before.name, before.email, before.role, before.version());
+    var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+    context.setAuthentication(org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+        .authenticated(principal, null, principal.getAuthorities()));
+    var input = new com.csit321g1.thebackburners.gapmap.dto.Dtos.ChangePassword(
+        INITIAL_PASSWORD, REPLACEMENT_PASSWORD);
+    try {
+      org.springframework.security.core.context.SecurityContextHolder.setContext(context);
+      new org.springframework.transaction.support.TransactionTemplate(transactions)
+          .executeWithoutResult(status -> {
+            assertEquals(1, authService.changePassword(input).version());
+            status.setRollbackOnly();
+          });
+      var rolledBack = users.findById(id).orElseThrow();
+      assertEquals(before.passwordHash, rolledBack.passwordHash);
+      assertEquals(before.tokenVersion, rolledBack.tokenVersion);
+      assertEquals(1, jdbc.queryForObject(
+          "select count(*) from password_reset_tokens where user_id = ? and used_at is null", Integer.class, id));
+      jdbc.update("update users set role = 'STUDENT' where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> authService.changePassword(input));
+      jdbc.update("update users set role = 'TEACHER', token_version = 1 where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> authService.changePassword(input));
+      assertEquals(before.passwordHash, users.findById(id).orElseThrow().passwordHash);
+      jdbc.update("update users set token_version = ? where id = ?", Integer.MAX_VALUE, id);
+      var maximum = users.findById(id).orElseThrow();
+      var maxSession = sessionFor(maximum, Instant.now(), Role.TEACHER);
+      var failed = mvc.perform(post(CHANGE_PASSWORD).cookie(maxSession).header("Origin", origin)
+              .contentType("application/json").content(json.writeValueAsString(passwordChangeBody(REPLACEMENT_PASSWORD))))
+          .andExpect(status().isInternalServerError()).andReturn().getResponse();
+      assertNull(failed.getHeader("Set-Cookie"));
+      assertEquals(before.passwordHash, users.findById(id).orElseThrow().passwordHash);
+      assertEquals(Integer.MAX_VALUE, users.findById(id).orElseThrow().version());
+      jdbc.update("delete from password_reset_tokens where user_id = ?", id);
+      jdbc.update("delete from users where id = ?", id);
+      org.springframework.security.core.context.SecurityContextHolder.setContext(context);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> authService.changePassword(input));
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+    assessmentRequest(post(CHANGE_PASSWORD), teacher, passwordChangeBody(REPLACEMENT_PASSWORD), 401);
+    send("/api/auth/reset-password", Map.of("token", resetLink, "password", "Another123!"), 400);
+  }
+
+  private Map<String, String> passwordChangeBody(String replacement) {
+    return Map.of("currentPassword", INITIAL_PASSWORD, "newPassword", replacement);
+  }
+
+  private String insertPasswordReset(long id) throws Exception {
+    String token = UUID.randomUUID().toString();
+    String hash = HexFormat.of().formatHex(
+        MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+    Instant now = Instant.now();
+    jdbc.update("""
+        insert into password_reset_tokens (user_id, token_hash, created_at, expires_at)
+        values (?, ?, ?, ?)
+        """, id, hash, Timestamp.from(now), Timestamp.from(now.plusSeconds(1800)));
+    return token;
+  }
+
+  private Cookie sessionFor(User account, Instant issued, Role role) {
+    var claims = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+        .subject(account.id.toString()).issuedAt(issued).expiresAt(issued.plusSeconds(3600))
+        .claim("role", role.name()).claim("tv", account.version()).build();
+    String token = jwtEncoder.encode(org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+        org.springframework.security.oauth2.jwt.JwsHeader.with(
+            org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(), claims))
+        .getTokenValue();
+    return new Cookie("gapmap_session", token);
+  }
+
+  private org.springframework.test.web.servlet.MvcResult passwordRaceRequest(
+      java.util.concurrent.CyclicBarrier barrier, String path, Cookie session, Map<String, String> body)
+      throws Exception {
+    barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+    return mvc.perform(post(path).cookie(session).header("Origin", origin)
+        .contentType("application/json").content(json.writeValueAsString(body))).andReturn();
+  }
+
   Cookie cookieOf(org.springframework.test.web.servlet.MvcResult r) {
     String cookie = r.getResponse().getHeader("Set-Cookie");
     return new Cookie("gapmap_session", cookie.split(";", 2)[0].split("=", 2)[1]);
@@ -1780,6 +2788,8 @@ class WorkflowIntegrationTest {
     send("/api/auth/reset-password", Map.of("token", token, "password", "AnotherPass123"), 400);
 
     mvc.perform(get("/api/auth/me").cookie(old)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/gaps").cookie(old)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/recommendations").cookie(old)).andExpect(status().isUnauthorized());
     send("/api/auth/login", Map.of("email", email, "password", "OldPassword123"), 401);
     var fresh =
         mvc.perform(

@@ -76,11 +76,13 @@ export function Empty({ title = "Nothing here yet", children }) {
     </div>
   );
 }
-export function Heading({ eyebrow, title, description, children }) {
+export function Heading({ eyebrow, title, description, children, className }) {
   return (
-    <header className="page-heading">
+    <header className={className ? `page-heading ${className}` : "page-heading"}>
       <div>
-        <p className="eyebrow">{eyebrow || "YOUR LEARNING, MAPPED"}</p>
+        {eyebrow !== false && (
+          <p className="eyebrow">{eyebrow || "YOUR LEARNING, MAPPED"}</p>
+        )}
         <h1>{title}</h1>
         {description && <p className="muted">{description}</p>}
       </div>

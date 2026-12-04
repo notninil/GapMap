@@ -1,5 +1,11 @@
 # GapMap Requirements & Feature Backlog
 
+## Known release differences
+
+- Classroom join codes contain eight characters. The backlog specifies six.
+- The teacher dashboard has no dedicated aggregate completion-rate metric.
+- Assessments have no configurable pass/fail thresholds or option weights.
+
 ## Problem Statement
 Students often struggle to identify specific knowledge gaps after completing assessments, while teachers lack streamlined real-time visibility into classroom-wide struggle areas. **GapMap** bridges this disconnect by delivering interactive assessments, instant automated scoring, targeted learning gap detection, and curated material recommendations.
 
@@ -37,8 +43,8 @@ The initial Minimum Viable Product (MVP) scope includes core authentication, cla
   * **Priority:** Should Have
   * **Dependencies:** AUTH-01
   * **Acceptance Criteria:**
-    * Generates a 30-minute expiration reset token upon request.
-    * Writes reset links to backend logs when mail server is unbundled (`RESET_LINKS_IN_LOG=true`).
+    * Issues a single-use reset token with a default lifetime of 30 minutes and emails the link through a verified sender when delivery is configured.
+    * Returns HTTP 503 without creating a token when delivery is unconfigured. Reset links are delivered only by email, including in demo mode.
 
 ---
 

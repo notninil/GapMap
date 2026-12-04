@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Link,
   Navigate,
+  Outlet,
+  useOutletContext,
   useLocation,
   useNavigate,
   useSearchParams,
@@ -20,7 +22,9 @@ import {
 import { api, errorMessage, clearDrafts } from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorBox } from "../components/UI";
-import ThemeToggle from "../components/ThemeToggle";
+import { ThemeSwitch } from "../components/ThemeToggle";
+import AuthCodeTexture from "../components/AuthCodeTexture";
+import AuthCodeOrbit from "../components/AuthCodeOrbit";
 
 function Notice({ children }) {
   return children ? (
@@ -72,11 +76,35 @@ function PasswordField({
   );
 }
 
-function AuthShell({ icon: Icon = GraduationCap, eyebrow, title, subtitle, children }) {
+function LearningJourney() {
   return (
-    <div className="auth-page">
-      <ThemeToggle floating />
-      <aside className="auth-story">
+    <div className="auth-journey" role="img" aria-label="Your learning journey: Assess, Analyze, Improve">
+      <svg viewBox="0 0 390 146" aria-hidden="true" focusable="false">
+        <path className="auth-journey__connector" d="M77 48.2 L167 64.8 M223 64.8 L313 48.2" />
+        <circle className="auth-journey__ring auth-journey__ring--assess" cx="49" cy="43" r="29" />
+        <circle className="auth-journey__ring auth-journey__ring--analyze" cx="195" cy="70" r="29" />
+        <circle className="auth-journey__ring auth-journey__ring--improve" cx="341" cy="43" r="29" />
+        <text x="49" y="93" textAnchor="middle">Assess</text>
+        <text x="195" y="120" textAnchor="middle">Analyze</text>
+        <text x="341" y="93" textAnchor="middle">Improve</text>
+      </svg>
+    </div>
+  );
+}
+
+export function AuthRoutes() {
+  const [dark, setDark] = useState(false);
+  return <Outlet context={{ dark, toggleTheme: () => setDark((value) => !value) }} />;
+}
+
+function AuthShell({ icon: Icon = GraduationCap, eyebrow, title, subtitle, showJourney = false, children }) {
+  const { dark, toggleTheme } = useOutletContext();
+  return (
+    <div className="auth-page" data-auth-theme={dark ? "dark" : "light"}>
+      {showJourney && <AuthCodeOrbit />}
+      <ThemeSwitch floating dark={dark} onToggle={toggleTheme} />
+      <aside className={`auth-story${showJourney ? " auth-story--journey" : ""}`}>
+        <AuthCodeTexture />
         <Link className="brand" to="/">
           <Waypoints />
           <span>
@@ -96,21 +124,19 @@ function AuthShell({ icon: Icon = GraduationCap, eyebrow, title, subtitle, child
             Understand where you are. Discover what comes next. Build
             confidence, one topic at a time.
           </p>
-          <div className="map-art">
-            <span>
-              Variables <b>✓</b>
-            </span>
-            <i />
-            <span>
-              Loops <b>↗</b>
-            </span>
-            <i />
-            <span>
-              Arrays <b>○</b>
-            </span>
-          </div>
+          {showJourney ? (
+            <LearningJourney />
+          ) : (
+            <div className="map-art">
+              <span>Variables <b>✓</b></span>
+              <i />
+              <span>Loops <b>↗</b></span>
+              <i />
+              <span>Arrays <b>○</b></span>
+            </div>
+          )}
         </div>
-        <small>GAPMAP / LEARNING WITH DIRECTION</small>
+        <small>GAPMAP / LEARNING WITH DIRECTION{showJourney && "."}</small>
       </aside>
       <main className="auth-form">
         <div>
@@ -131,15 +157,31 @@ function useAuthForm(initial) {
   const [form, setForm] = useState(initial),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const update = (e) => setForm({ ...form, [e.target.name]: e.target.value });
-  return { form, update, error, setError, busy, setBusy };
+  const submitting = useRef(false);
+  function beginSubmit() {
+    if (submitting.current) return false;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    return true;
+  }
+  function finishSubmit() {
+    submitting.current = false;
+    setBusy(false);
+  }
+  const update = (e) => {
+    const { name, value } = e.target;
+    setForm((current) => ({ ...current, [name]: value }));
+    setError("");
+  };
+  return { form, update, error, setError, busy, beginSubmit, finishSubmit };
 }
 
 export function Login() {
   const { user, setUser } = useAuth(),
     navigate = useNavigate(),
     location = useLocation();
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     email: "",
     password: "",
   });
@@ -152,8 +194,7 @@ export function Login() {
   }, []);
   if (user) return <Navigate to="/" replace />;
   async function signIn(request) {
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       const { data } = await request();
       clearDrafts();
@@ -162,7 +203,7 @@ export function Login() {
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   const submit = (e) => {
@@ -171,11 +212,12 @@ export function Login() {
   };
   return (
     <AuthShell
+      showJourney
       eyebrow="LET’S FIND YOUR NEXT STEP"
       title="Welcome back."
-      subtitle="Your next breakthrough starts with a little insight."
+      subtitle="Sign in to continue your learning journey."
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} aria-busy={busy}>
         <Notice>{location.state?.notice}</Notice>
         <label>
           Email address
@@ -202,7 +244,7 @@ export function Login() {
           </Link>
         </div>
         <ErrorBox error={error} />
-        <button className="primary full" disabled={busy}>
+        <button className="primary full" type="submit" disabled={busy}>
           {busy ? "Please wait…" : "Sign in"} <ArrowUpRight size={18} />
         </button>
       </form>
@@ -252,7 +294,7 @@ export function Login() {
 export function Register() {
   const { user, setUser } = useAuth(),
     navigate = useNavigate();
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     name: "",
     email: "",
     password: "",
@@ -267,8 +309,7 @@ export function Register() {
       setError("The two passwords don’t match.");
       return;
     }
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       const { confirm, ...payload } = form;
       if (payload.role !== "TEACHER") delete payload.teacherCode;
@@ -279,16 +320,17 @@ export function Register() {
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   return (
     <AuthShell
       eyebrow="LET’S FIND YOUR NEXT STEP"
       title="Start your learning journey"
+      showJourney
       subtitle="Create an account to make learning more personal."
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} aria-busy={busy}>
         <label>
           Full name
           <input
@@ -352,7 +394,7 @@ export function Register() {
           </label>
         )}
         <ErrorBox error={error} />
-        <button className="primary full" disabled={busy}>
+        <button className="primary full" type="submit" disabled={busy}>
           {busy ? "Please wait…" : "Create account"} <ArrowUpRight size={18} />
         </button>
       </form>
@@ -368,22 +410,21 @@ export function Register() {
 
 export function ForgotPassword() {
   const { user } = useAuth();
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     email: "",
   });
   const [sent, setSent] = useState(null);
   if (user) return <Navigate to="/" replace />;
   async function submit(e) {
     e.preventDefault();
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       const { data } = await api.post("/auth/forgot-password", form);
       setSent(data);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   let demoLink = null;
@@ -423,7 +464,7 @@ export function ForgotPassword() {
         </>
       ) : (
         <>
-          <form onSubmit={submit}>
+          <form onSubmit={submit} aria-busy={busy}>
             <label>
               Email address
               <input
@@ -437,7 +478,7 @@ export function ForgotPassword() {
               />
             </label>
             <ErrorBox error={error} />
-            <button className="primary full" disabled={busy}>
+            <button className="primary full" type="submit" disabled={busy}>
               {busy ? "Please wait…" : "Send reset link"}{" "}
               <ArrowUpRight size={18} />
             </button>
@@ -459,7 +500,7 @@ export function ResetPassword() {
     navigate = useNavigate(),
     [params] = useSearchParams();
   const token = params.get("token") || "";
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     password: "",
     confirm: "",
   });
@@ -470,8 +511,7 @@ export function ResetPassword() {
       setError("The two passwords don’t match.");
       return;
     }
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       await api.post("/auth/reset-password", {
         token,
@@ -484,7 +524,7 @@ export function ResetPassword() {
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   if (!token)
@@ -507,7 +547,7 @@ export function ResetPassword() {
       title="Choose a new password"
       subtitle="Pick something you haven’t used here before. You’ll be signed out everywhere else."
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} aria-busy={busy}>
         <PasswordField
           label="New password"
           name="password"
@@ -535,7 +575,7 @@ export function ResetPassword() {
             </Link>
           </p>
         )}
-        <button className="primary full" disabled={busy}>
+        <button className="primary full" type="submit" disabled={busy}>
           {busy ? "Please wait…" : "Update password"} <ArrowUpRight size={18} />
         </button>
       </form>
