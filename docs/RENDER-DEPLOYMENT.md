@@ -166,15 +166,22 @@ session-cookie parsing and the `render`-only GET/HEAD allowlist for SPA paths
 and assets. Maven keeps `postgres-tests` separate from the `render-package`
 resource mapping into `static/`.
 
-Treat the framework upgrade as a public-release gate. Spring Boot 3.4 has
-ended open-source support, and the bundled Spring Security 6.4.5 is in the
-affected range of CVE-2026-22732, which can prevent security headers from being
-written on some servlet responses. The Tomcat, PostgreSQL JDBC, and Nimbus pins
-do not update Spring Security. Upgrade separately to a supported open-source
-Spring Boot line that supports Java 17. Rerun the API security tests, package
-checks, isolated PostgreSQL suite, and Render container validation afterward.
-[Spring Boot support notice](https://spring.io/blog/2025/12/18/spring-boot-3-4-13-available-now/) ·
+Spring Boot 4.1.3 keeps the Java 17 baseline and bundles Spring Security 7.1.3,
+which includes the fix for CVE-2026-22732. The standard suite checks security
+headers on API success and error responses, logout, and SPA forwarding. Spring
+Boot manages Tomcat and PostgreSQL JDBC, and Spring Security supplies Nimbus.
+The header-writing workaround would only have mitigated that advisory on the
+previous stack, whose open-source support has ended.
+[Spring Boot release](https://spring.io/blog/2026/11/20/spring-boot-4-1-3-available-now/) ·
 [Spring Security advisory](https://spring.io/security/cve-2026-22732/)
+
+Hibernate 7.4 requires PostgreSQL 14 or newer. The isolated workflow targets
+PostgreSQL 17. Before release, run the disposable PostgreSQL suite and the
+Render container validation with the upgraded image. Confirm Hibernate can
+validate the V1–V3 schema under the restricted application role, and record
+startup time and memory at the Free instance limits. Application startup
+keeps Flyway, SQL initialization and seeding disabled under the Supabase profile.
+[Hibernate dialect requirements](https://docs.hibernate.org/orm/7.4/dialect/)
 
 ## Local demonstration fallback
 

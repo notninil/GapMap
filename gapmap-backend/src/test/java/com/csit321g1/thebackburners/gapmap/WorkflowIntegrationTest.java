@@ -10,7 +10,7 @@ import com.csit321g1.thebackburners.gapmap.entity.*;
 import com.csit321g1.thebackburners.gapmap.repository.*;
 import com.csit321g1.thebackburners.gapmap.service.AuthService;
 import com.csit321g1.thebackburners.gapmap.service.PasswordResetMail;
-import com.fasterxml.jackson.databind.*;
+import tools.jackson.databind.*;
 
 import jakarta.servlet.http.Cookie;
 import java.net.URI;
@@ -23,7 +23,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -921,7 +921,7 @@ class WorkflowIntegrationTest {
     for (var topic : topics) {
       if (topic.get("topicId").asLong() == topicId) return topic;
     }
-    return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
+    return tools.jackson.databind.node.MissingNode.getInstance();
   }
 
   @Test
