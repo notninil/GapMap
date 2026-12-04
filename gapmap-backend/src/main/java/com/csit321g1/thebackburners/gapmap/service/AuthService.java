@@ -30,6 +30,7 @@ public class AuthService {
   private final JwtEncoder encoder;
   private final PasswordResetTokenRepository resets;
   private final PasswordResetMail resetMail;
+  private final AccessService access;
   private static final SecureRandom RANDOM = new SecureRandom();
 
   @Value("${app.teacher-code}")
@@ -43,12 +44,13 @@ public class AuthService {
 
   public AuthService(
       UserRepository u, PasswordEncoder p, JwtEncoder e, PasswordResetTokenRepository r,
-      PasswordResetMail resetMail) {
+      PasswordResetMail resetMail, AccessService access) {
     users = u;
     passwords = p;
     encoder = e;
     resets = r;
     this.resetMail = resetMail;
+    this.access = access;
   }
 
   @Transactional
@@ -79,6 +81,27 @@ public class AuthService {
       throw new org.springframework.web.server.ResponseStatusException(
           org.springframework.http.HttpStatus.UNAUTHORIZED, "Invalid email or password");
     return u.get();
+  }
+
+  @Transactional
+  public User changePassword(ChangePassword d) {
+    AccessService.require(d.currentPassword() != null && !d.currentPassword().isBlank(),
+        "Enter your current password");
+    AccessService.require(
+        d.newPassword() != null && !d.newPassword().isBlank() && d.newPassword().length() >= 8,
+        "New password must contain at least 8 characters");
+    AccessService.require(d.newPassword().getBytes(StandardCharsets.UTF_8).length <= 72,
+        "New password must be at most 72 UTF-8 bytes");
+
+    User account = access.lockCurrent();
+    AccessService.require(
+        d.currentPassword().getBytes(StandardCharsets.UTF_8).length <= 72
+            && passwords.matches(d.currentPassword(), account.passwordHash),
+        "Current password is incorrect");
+    AccessService.require(!d.currentPassword().equals(d.newPassword()),
+        "Choose a password different from your current password");
+    updatePassword(account, d.newPassword());
+    return account;
   }
 
   public String token(User u) {
@@ -156,10 +179,14 @@ public class AuthService {
     Instant now = Instant.now();
     lockedToken.filter(x -> x.usedAt == null && x.expiresAt.isAfter(now))
         .orElseThrow(AuthService::invalidResetLink);
-    u.passwordHash = passwords.encode(d.password());
-    u.tokenVersion = u.version() + 1; // signs out every existing session
-    users.save(u);
-    resets.invalidateOutstanding(u, now);
+    updatePassword(u, d.password());
+  }
+
+  private void updatePassword(User account, String replacement) {
+    account.passwordHash = passwords.encode(replacement);
+    account.tokenVersion = Math.incrementExact(account.version());
+    // The bulk update flushes the managed account and invalidates links in the same transaction.
+    resets.invalidateOutstanding(account, Instant.now());
   }
 
   private static ResponseStatusException invalidResetLink() {

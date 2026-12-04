@@ -6,6 +6,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import com.csit321g1.thebackburners.gapmap.dto.Dtos.*;
+import com.csit321g1.thebackburners.gapmap.entity.Role;
 import com.csit321g1.thebackburners.gapmap.service.*;
 
 @RestController
@@ -37,20 +38,20 @@ public class ReportController {
   @GetMapping({"/dashboards/student", "/progress"})
   @PreAuthorize("hasRole('STUDENT')")
   public StudentReport student() {
-    return reports.report(access.current().id);
+    return reports.student();
   }
 
   @GetMapping("/gaps")
   @PreAuthorize("hasRole('STUDENT')")
   public List<GapView> gaps() {
-    return student().gaps();
+    return reports.studentGaps();
   }
 
   @PostMapping("/recommendations/refresh")
   @PreAuthorize("hasRole('STUDENT')")
   @org.springframework.transaction.annotation.Transactional
   public List<RecommendationView> refresh() {
-    var u = access.lockCurrent();
+    var u = access.lockCurrent(Role.STUDENT);
     paths.generateStudyPath(u.id);
     return reports.report(u.id).recommendations();
   }
@@ -58,7 +59,7 @@ public class ReportController {
   @GetMapping("/recommendations")
   @PreAuthorize("hasRole('STUDENT')")
   public List<RecommendationView> recommendations() {
-    return student().recommendations();
+    return reports.studentRecommendations();
   }
 
   public record Completion(boolean done) {}
