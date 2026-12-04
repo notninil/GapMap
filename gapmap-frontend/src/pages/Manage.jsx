@@ -22,6 +22,7 @@ import {
   Empty,
   ErrorBox,
   Badge,
+  CardScroll,
 } from "../components/UI";
 export function Topics() {
   const state = useData("/topics");
@@ -144,50 +145,52 @@ export function Topics() {
                 blocked automatically.
               </p>
               {topics.length ? (
-                topics.map((t) => (
-                  <article className="topic-item" key={t.id}>
-                    <div className="row">
-                      <h3>{t.name}</h3>
-                      <div className="row compact">
-                        <button
-                          className="icon-button"
-                          aria-label={"Edit " + t.name}
-                          onClick={() => {
-                            setId(t.id);
-                            setForm({
-                              name: t.name,
-                              description: t.description || "",
-                              prerequisiteIds: t.prerequisiteIds,
-                            });
-                            setError("");
-                          }}
-                        >
-                          <Pencil size={16} />
-                        </button>
-                        <button
-                          className="icon-button danger"
-                          aria-label={"Delete " + t.name}
-                          onClick={() => remove(t)}
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                <CardScroll label="Your topic connections">
+                  {topics.map((t) => (
+                    <article className="topic-item" key={t.id}>
+                      <div className="row">
+                        <h3>{t.name}</h3>
+                        <div className="row compact">
+                          <button
+                            className="icon-button"
+                            aria-label={"Edit " + t.name}
+                            onClick={() => {
+                              setId(t.id);
+                              setForm({
+                                name: t.name,
+                                description: t.description || "",
+                                prerequisiteIds: t.prerequisiteIds,
+                              });
+                              setError("");
+                            }}
+                          >
+                            <Pencil size={16} />
+                          </button>
+                          <button
+                            className="icon-button danger"
+                            aria-label={"Delete " + t.name}
+                            onClick={() => remove(t)}
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                    <p>{t.description}</p>
-                    <div className="prereq-links">
-                      {t.prerequisiteIds.length ? (
-                        t.prerequisiteIds.map((id) => (
-                          <span key={id}>
-                            {topics.find((p) => p.id === id)?.name}{" "}
-                            <ArrowRight size={12} /> {t.name}
-                          </span>
-                        ))
-                      ) : (
-                        <span>Foundation topic · no prerequisites</span>
-                      )}
-                    </div>
-                  </article>
-                ))
+                      <p>{t.description}</p>
+                      <div className="prereq-links">
+                        {t.prerequisiteIds.length ? (
+                          t.prerequisiteIds.map((id) => (
+                            <span key={id}>
+                              {topics.find((p) => p.id === id)?.name}{" "}
+                              <ArrowRight size={12} /> {t.name}
+                            </span>
+                          ))
+                        ) : (
+                          <span>Foundation topic · no prerequisites</span>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </CardScroll>
               ) : (
                 <Empty title="Start with a foundation topic" />
               )}
@@ -437,16 +440,20 @@ export function Classes() {
                       <p>Share this code with your students:</p>
                       <div className="join-code">{c.joinCode}</div>
                       <h3>{c.students.length} enrolled students</h3>
-                      {c.students.map((s) => (
-                        <Link
-                          key={s.id}
-                          className="student-row"
-                          to={"/students/" + s.id}
-                        >
-                          <span>{s.name}</span>
-                          <ArrowRight size={15} />
-                        </Link>
-                      ))}
+                      {c.students.length > 0 && (
+                        <CardScroll label={c.name + " enrolled students"}>
+                          {c.students.map((s) => (
+                            <Link
+                              key={s.id}
+                              className="student-row"
+                              to={"/students/" + s.id}
+                            >
+                              <span>{s.name}</span>
+                              <ArrowRight size={15} />
+                            </Link>
+                          ))}
+                        </CardScroll>
+                      )}
                     </>
                   ) : (
                     <Link to="/assessments" className="text-link">
