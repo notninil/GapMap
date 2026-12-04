@@ -2,6 +2,7 @@ package com.csit321g1.thebackburners.gapmap.service;
 
 import static com.csit321g1.thebackburners.gapmap.service.AccessService.*;
 
+import com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount;
 import java.util.*;
 import java.util.function.Function;
 import org.springframework.stereotype.Service;
@@ -38,10 +39,25 @@ public class ReportService {
 
   @Transactional(readOnly = true)
   public StudentReport student() {
-    var account = access.currentAccount();
-    require(account.role() == Role.STUDENT, "Select a student");
+    var account = currentStudent();
     return studentReport(
         new UserView(account.id(), account.name(), account.email(), account.role()), null);
+  }
+
+  @Transactional(readOnly = true)
+  public List<GapView> studentGaps() {
+    return studentReports.gaps(currentStudent().id(), null);
+  }
+
+  @Transactional(readOnly = true)
+  public List<RecommendationView> studentRecommendations() {
+    return studentReports.recommendations(currentStudent().id(), null);
+  }
+
+  private AuthenticatedAccount currentStudent() {
+    var account = access.currentAccount();
+    require(account.role() == Role.STUDENT, "Select a student");
+    return account;
   }
 
   @Transactional(readOnly = true)

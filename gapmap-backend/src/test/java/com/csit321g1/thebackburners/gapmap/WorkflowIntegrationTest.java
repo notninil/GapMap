@@ -1561,8 +1561,8 @@ class WorkflowIntegrationTest {
     assertDashboardMastery(report, root, 0, "NEEDS_PRACTICE");
     assertDashboardMastery(report, child, 100, "STRONG");
     assertDashboardMastery(report, foreignTopic, 0, "NEEDS_PRACTICE");
-    assertEquals(7, measureSelects(() -> assertEquals(report.get("gaps"), getJson("/api/gaps", student))));
-    assertEquals(7, measureSelects(() ->
+    assertEquals(2, measureSelects(() -> assertEquals(report.get("gaps"), getJson("/api/gaps", student))));
+    assertEquals(2, measureSelects(() ->
         assertEquals(report.get("recommendations"), getJson("/api/recommendations", student))));
     assertEquals(1L, java.util.stream.StreamSupport.stream(report.get("recommendations").spliterator(), false)
         .filter(r -> "DONE".equals(r.get("status").asText())).count());
@@ -1580,6 +1580,77 @@ class WorkflowIntegrationTest {
     assertEquals(15, reportHolder[0].get("attempts").size());
     assertEquals(9, measureSelects(() -> teacherHolder[0] = getJson(reportPath, teacher)));
     assertEquals(14, teacherHolder[0].get("attempts").size());
+  }
+
+  @Test
+  void focusedReadsPreserveFiltersOrderingAndConstantQueriesAcrossAttemptHistory() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    long room = masteryClassroom(teacher, student);
+    long topic = assessmentTopic(teacher);
+    var quiz = masteryQuiz(teacher, room, List.of(topic));
+    long quizId = quiz.get("id").asLong();
+    long material = mh4Material(teacher, topic, "Active guide").get("id").asLong();
+    long archived = mh4Material(teacher, topic, "Archived guide").get("id").asLong();
+    assessmentRequest(delete("/api/materials/" + archived), teacher, null, 200);
+    var empty = json.readTree("[]");
+    assertFocusedSections(student, empty, empty);
+
+    var attempt = submitMastery(student, quiz, i -> false, true);
+    long attemptId = attempt.get("id").asLong();
+    var generated = getJson("/api/dashboards/student", student);
+    var gaps = generated.get("gaps");
+    assertEquals(2, gaps.size());
+    long activeGap = gaps.get(0).get("id").asLong();
+    long otherGap = gaps.get(1).get("id").asLong();
+    jdbc.update("update learning_gaps set status = 'RESOLVED' where id = ?", otherGap);
+    jdbc.update("delete from recommendations where student_id = ?", studentId);
+    insertFocusedRecommendation(studentId, activeGap, material, 2, "DONE", "First tied priority");
+    insertFocusedRecommendation(studentId, activeGap, material, 1, "PENDING", "Highest priority");
+    insertFocusedRecommendation(studentId, activeGap, material, 2, null, "Second tied priority");
+    insertFocusedRecommendation(studentId, activeGap, material, 0, "RESOLVED", "Resolved path");
+    insertFocusedRecommendation(studentId, otherGap, material, 0, "PENDING", "Resolved gap");
+    insertFocusedRecommendation(studentId, activeGap, archived, 0, "PENDING", "Archived guide");
+
+    int previous = 1;
+    for (int count : List.of(1, 5, 10, 25, 100)) {
+      for (int i = previous; i < count; i++) {
+        jdbc.update("""
+            insert into attempts (assessment_id, student_id, submitted_at, submission_key,
+                                  payload_hash, total_score)
+            values (?, ?, current_timestamp, ?, ?, 0)
+            """, quizId, studentId, "focused-" + i, "0".repeat(64));
+      }
+      previous = count;
+      var dashboard = getJson("/api/dashboards/student", student);
+      assertEquals(count, dashboard.get("attempts").size());
+      var visibleGaps = dashboard.get("gaps");
+      var visiblePaths = dashboard.get("recommendations");
+      assertEquals(1, visibleGaps.size());
+      assertEquals(activeGap, visibleGaps.at("/0/id").asLong());
+      assertEquals(attemptId, visibleGaps.at("/0/attemptId").asLong());
+      assertEquals(3, visiblePaths.size());
+      assertEquals("Highest priority", visiblePaths.at("/0/explanation").asText());
+      assertEquals("First tied priority", visiblePaths.at("/1/explanation").asText());
+      assertEquals("DONE", visiblePaths.at("/1/status").asText());
+      assertEquals("Second tied priority", visiblePaths.at("/2/explanation").asText());
+      assertTrue(visiblePaths.at("/2/status").isNull());
+      assertFocusedSections(student, visibleGaps, visiblePaths);
+    }
+  }
+
+  private void assertFocusedSections(Cookie student, JsonNode gaps, JsonNode paths) throws Exception {
+    assertEquals(2, measureSelects(() -> assertEquals(gaps, getJson("/api/gaps", student))));
+    assertEquals(2, measureSelects(() -> assertEquals(paths, getJson("/api/recommendations", student))));
+  }
+
+  private void insertFocusedRecommendation(
+      long student, long gap, long material, int priority, String state, String explanation) {
+    jdbc.update("""
+        insert into recommendations (student_id, gap_id, material_id, order_index, status, explanation)
+        values (?, ?, ?, ?, ?, ?)
+        """, student, gap, material, priority, state, explanation);
   }
 
   @Test
@@ -1607,6 +1678,8 @@ class WorkflowIntegrationTest {
           assertEquals(1, report.get("attempts").size());
           assertEquals(100.0, report.at("/mastery/0/scorePercent").asDouble());
           assertTrue(report.get("gaps").isEmpty());
+          assertEquals(report.get("gaps"), getJson("/api/gaps", firstStudent));
+          assertEquals(report.get("recommendations"), getJson("/api/recommendations", firstStudent));
           assertNull(org.springframework.security.core.context.SecurityContextHolder.getContext()
               .getAuthentication());
         }
@@ -1620,6 +1693,9 @@ class WorkflowIntegrationTest {
           assertEquals(1, report.get("attempts").size());
           assertEquals(0.0, report.at("/mastery/0/scorePercent").asDouble());
           assertEquals(2, report.get("gaps").size());
+          assertFalse(report.get("recommendations").isEmpty());
+          assertEquals(report.get("gaps"), getJson("/api/gaps", secondStudent));
+          assertEquals(report.get("recommendations"), getJson("/api/recommendations", secondStudent));
           assertNull(org.springframework.security.core.context.SecurityContextHolder.getContext()
               .getAuthentication());
         }
@@ -1665,12 +1741,16 @@ class WorkflowIntegrationTest {
     jdbc.update("update users set token_version = coalesce(token_version, 0) + 1 where id = ?", studentId);
     mvc.perform(get("/api/dashboards/student").cookie(student)).andExpect(status().isUnauthorized());
     mvc.perform(get("/api/progress").cookie(student)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/gaps").cookie(student)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/recommendations").cookie(student)).andExpect(status().isUnauthorized());
 
     var roleChanged = registerSubmissionUser(Role.STUDENT);
     long changedId = getJson("/api/auth/me", roleChanged).get("id").asLong();
     jdbc.update("update users set role = 'TEACHER' where id = ?", changedId);
     mvc.perform(get("/api/dashboards/student").cookie(roleChanged)).andExpect(status().isUnauthorized());
     mvc.perform(get("/api/progress").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/gaps").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/recommendations").cookie(roleChanged)).andExpect(status().isUnauthorized());
     mvc.perform(get("/api/dashboards/teacher").cookie(roleChanged)).andExpect(status().isUnauthorized());
     var refreshedSession = new Cookie(roleChanged.getName(),
         authService.token(users.findById(changedId).orElseThrow()));
@@ -1687,7 +1767,9 @@ class WorkflowIntegrationTest {
     logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
     try {
       action.run();
-      return selectCount(appender.list);
+      long selects = selectCount(appender.list);
+      assertEquals(selects, appender.list.size(), "Measured reads must execute only SELECT statements");
+      return selects;
     } finally {
       logger.detachAppender(appender);
       logger.setLevel(previousLevel);
@@ -2444,6 +2526,8 @@ class WorkflowIntegrationTest {
     assertEquals(otherBefore.version(), users.findById(otherId).orElseThrow().version());
     for (var stale : List.of(original, otherSession)) {
       mvc.perform(get("/api/auth/me").cookie(stale)).andExpect(status().isUnauthorized());
+      mvc.perform(get("/api/gaps").cookie(stale)).andExpect(status().isUnauthorized());
+      mvc.perform(get("/api/recommendations").cookie(stale)).andExpect(status().isUnauthorized());
       assessmentRequest(post(CHANGE_PASSWORD), stale, request, 401);
     }
     assertEquals(profile, getJson("/api/auth/me", fresh));
@@ -2704,6 +2788,8 @@ class WorkflowIntegrationTest {
     send("/api/auth/reset-password", Map.of("token", token, "password", "AnotherPass123"), 400);
 
     mvc.perform(get("/api/auth/me").cookie(old)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/gaps").cookie(old)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/recommendations").cookie(old)).andExpect(status().isUnauthorized());
     send("/api/auth/login", Map.of("email", email, "password", "OldPassword123"), 401);
     var fresh =
         mvc.perform(

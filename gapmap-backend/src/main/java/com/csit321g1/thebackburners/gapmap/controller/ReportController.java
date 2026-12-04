@@ -44,7 +44,7 @@ public class ReportController {
   @GetMapping("/gaps")
   @PreAuthorize("hasRole('STUDENT')")
   public List<GapView> gaps() {
-    return student().gaps();
+    return reports.studentGaps();
   }
 
   @PostMapping("/recommendations/refresh")
@@ -59,7 +59,7 @@ public class ReportController {
   @GetMapping("/recommendations")
   @PreAuthorize("hasRole('STUDENT')")
   public List<RecommendationView> recommendations() {
-    return student().recommendations();
+    return reports.studentRecommendations();
   }
 
   public record Completion(boolean done) {}
