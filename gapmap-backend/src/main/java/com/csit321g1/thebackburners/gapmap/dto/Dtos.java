@@ -20,7 +20,12 @@ public class Dtos {
   public record ForgotPassword(@Email @NotBlank @Size(max = 200) String email) {}
 
   public record ResetPassword(
-      @NotBlank @Size(max = 200) String token, @Size(min = 8, max = 72) @NotBlank String password) {}
+      @NotBlank @Size(max = 200) String token, @Size(min = 8, max = 72) @NotBlank String password) {
+    @Override
+    public String toString() {
+      return "ResetPassword[redacted]";
+    }
+  }
 
   public record UserView(Long id, String name, String email, Role role) {}
 
@@ -44,7 +49,7 @@ public class Dtos {
       @NotNull Difficulty difficulty,
       @NotBlank @Size(max = 4000) String text,
       @NotBlank @Size(max = 4000) String explanation,
-      @Valid @Size(min = 2, max = 6) @NotNull List<OptionInput> options) {}
+      @Size(min = 2, max = 6) @NotNull List<@NotNull @Valid OptionInput> options) {}
 
   public record AssessmentInput(
       @NotBlank @Size(max = 200) String title,
@@ -52,7 +57,7 @@ public class Dtos {
       boolean miniQuiz,
       Long topicId,
       boolean published,
-      @Valid @Size(min = 1, max = 100) @NotNull List<QuestionInput> questions) {}
+      @Size(min = 1, max = 100) @NotNull List<@NotNull @Valid QuestionInput> questions) {}
 
   public record OptionView(Long id, String text, Boolean correct) {}
 
@@ -83,7 +88,7 @@ public class Dtos {
   public record Submission(
       @NotBlank @Size(max = 80) String submissionKey,
       @NotNull Long assessmentId,
-      @NotNull @Size(min = 1, max = 100) @Valid List<Answer> answers) {}
+      @NotNull @Size(min = 1, max = 100) List<@NotNull @Valid Answer> answers) {}
 
   public record TopicScore(
       Long topicId, String topic, double scorePercent, MasteryLevel masteryLevel) {}

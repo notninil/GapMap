@@ -78,6 +78,42 @@ class StudyPathServiceTest {
   }
 
   @Test
+  void disablingDevelopingStillKeepsWeakTopicsAndIndependentMisconceptions() {
+    var pre = mock(PrerequisiteService.class);
+    var gaps = mock(LearningGapRepository.class);
+    var materials = mock(LearningMaterialRepository.class);
+    var recs = mock(RecommendationRepository.class);
+    var service = new StudyPathService(pre, gaps, materials, recs, false);
+    var attempt = new Attempt();
+    attempt.student = new User();
+    Map<Long, TopicResult> latest = new LinkedHashMap<>();
+    for (var level : List.of(MasteryLevel.NEEDS_PRACTICE, MasteryLevel.DEVELOPING)) {
+      long id = latest.size() + 1L;
+      var score = new TopicResult();
+      score.topic = topic(id, level.name());
+      score.attempt = attempt;
+      score.masteryLevel = level;
+      latest.put(id, score);
+      var material = new LearningMaterial();
+      material.id = id;
+      material.topic = score.topic;
+      when(materials.findByTopicIdAndArchivedFalseOrderById(id)).thenReturn(List.of(material));
+    }
+    var wrong = new Response();
+    wrong.question = new Question();
+    wrong.question.topic = latest.get(2L).topic;
+    wrong.confidenceLevel = ConfidenceLevel.VERY_SURE;
+    attempt.responses.add(wrong);
+    when(pre.latest(7L)).thenReturn(latest);
+    when(gaps.save(any())).thenAnswer(i -> i.getArgument(0));
+    when(recs.save(any())).thenAnswer(i -> i.getArgument(0));
+    var path = service.generateStudyPath(7L);
+    assertEquals(List.of(GapType.DIRECT, GapType.MISCONCEPTION),
+        path.stream().map(r -> r.gap.gapType).toList());
+    assertEquals(List.of(1L, 2L), path.stream().map(r -> r.gap.topic.id).toList());
+  }
+
+  @Test
   void completedTopicsResolveOldRecommendations() {
     var pre = mock(PrerequisiteService.class);
     var gaps = mock(LearningGapRepository.class);

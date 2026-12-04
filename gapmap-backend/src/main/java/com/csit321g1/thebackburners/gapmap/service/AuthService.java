@@ -8,15 +8,16 @@ import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Locale;
-import java.util.Optional;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.csit321g1.thebackburners.gapmap.dto.Dtos.*;
 import com.csit321g1.thebackburners.gapmap.entity.*;
@@ -28,7 +29,7 @@ public class AuthService {
   private final PasswordEncoder passwords;
   private final JwtEncoder encoder;
   private final PasswordResetTokenRepository resets;
-  private static final Logger log = LoggerFactory.getLogger(AuthService.class);
+  private final PasswordResetMail resetMail;
   private static final SecureRandom RANDOM = new SecureRandom();
 
   @Value("${app.teacher-code}")
@@ -40,15 +41,14 @@ public class AuthService {
   @Value("${app.reset-token-minutes:30}")
   long resetMinutes;
 
-  @Value("${app.reset-links-in-log:false}")
-  boolean logResetLinks;
-
   public AuthService(
-      UserRepository u, PasswordEncoder p, JwtEncoder e, PasswordResetTokenRepository r) {
+      UserRepository u, PasswordEncoder p, JwtEncoder e, PasswordResetTokenRepository r,
+      PasswordResetMail resetMail) {
     users = u;
     passwords = p;
     encoder = e;
     resets = r;
+    this.resetMail = resetMail;
   }
 
   @Transactional
@@ -110,21 +110,18 @@ public class AuthService {
     }
   }
 
-  /**
-   * Starts a password reset. Never reveals whether the email exists: callers always show the same
-   * message. Returns the reset link only when an account was found and a token was issued, so the
-   * demo profile can show it; production delivery is the link written to the log (see README) or
-   * an email integration plugged in here.
-   */
   @Transactional
-  public Optional<String> requestReset(ForgotPassword d) {
-    Instant now = Instant.now();
-    resets.deleteExpiredBefore(now.minus(1, ChronoUnit.DAYS));
-    var found = users.findByEmail(d.email().trim().toLowerCase(Locale.ROOT));
-    if (found.isEmpty()) return Optional.empty();
+  public void requestReset(ForgotPassword d) {
+    if (!resetMail.available())
+      throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+          "Password reset is currently unavailable.");
+    var found = users.lockByEmail(d.email().trim().toLowerCase(Locale.ROOT));
+    if (found.isEmpty()) return;
     User u = found.get();
+    Instant now = Instant.now();
     if (resets.countByUserAndCreatedAtAfter(u, now.minus(1, ChronoUnit.HOURS)) >= 3)
-      return Optional.empty();
+      return;
+    resets.deleteExpiredForUser(u, now.minus(1, ChronoUnit.DAYS));
     resets.invalidateOutstanding(u, now);
     byte[] raw = new byte[32];
     RANDOM.nextBytes(raw);
@@ -136,8 +133,13 @@ public class AuthService {
     t.expiresAt = now.plus(resetMinutes, ChronoUnit.MINUTES);
     resets.save(t);
     String link = frontendOrigin + "/reset-password?token=" + token;
-    if (logResetLinks) log.info("Password reset link for {} (valid {} min): {}", u.email, resetMinutes, link);
-    return Optional.of(link);
+    String email = u.email;
+    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+      @Override
+      public void afterCommit() {
+        resetMail.enqueue(email, link, t.expiresAt);
+      }
+    });
   }
 
   @Transactional
@@ -145,20 +147,23 @@ public class AuthService {
     AccessService.require(
         d.password().getBytes(StandardCharsets.UTF_8).length <= 72,
         "Password must be at most 72 UTF-8 bytes");
+    String tokenHash = hash(d.token().trim());
+    // Both issuance and redemption lock the account before changing its reset tokens.
+    User u = resets.findUserIdByTokenHash(tokenHash)
+        .flatMap(users::lockById)
+        .orElseThrow(AuthService::invalidResetLink);
+    var lockedToken = resets.lockByTokenHash(tokenHash);
     Instant now = Instant.now();
-    var t =
-        resets
-            .lockByTokenHash(hash(d.token().trim()))
-            .filter(x -> x.usedAt == null && x.expiresAt.isAfter(now))
-            .orElseThrow(
-                () ->
-                    new org.springframework.web.server.ResponseStatusException(
-                        org.springframework.http.HttpStatus.BAD_REQUEST,
-                        "This reset link is invalid or has expired. Please request a new one."));
-    User u = t.user;
+    lockedToken.filter(x -> x.usedAt == null && x.expiresAt.isAfter(now))
+        .orElseThrow(AuthService::invalidResetLink);
     u.passwordHash = passwords.encode(d.password());
     u.tokenVersion = u.version() + 1; // signs out every existing session
     users.save(u);
     resets.invalidateOutstanding(u, now);
+  }
+
+  private static ResponseStatusException invalidResetLink() {
+    return new ResponseStatusException(HttpStatus.BAD_REQUEST,
+        "This reset link is invalid or has expired. Please request a new one.");
   }
 }
