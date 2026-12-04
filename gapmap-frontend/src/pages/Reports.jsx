@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -83,33 +83,81 @@ function animateStudentJourney(art) {
   if (!art) return;
 
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  if (reducedMotion.matches) return;
+  let stop = () => {};
 
-  let stopOrbits;
-  let frame;
-  let stopped = false;
-  // The hero's height depends on its text wrapping after fonts load.
-  document.fonts.ready.then(() => {
-    if (stopped || reducedMotion.matches) return;
-    frame = requestAnimationFrame(() => {
-      stopOrbits = startJourneyOrbits(art);
+  function syncMotion() {
+    stop();
+    if (reducedMotion.matches) return;
+
+    let cancelled = false;
+    let frame;
+    let stopOrbits;
+    // The hero's height depends on its text wrapping after fonts load.
+    document.fonts.ready.then(() => {
+      if (cancelled || reducedMotion.matches) return;
+      frame = requestAnimationFrame(() => {
+        if (!reducedMotion.matches) stopOrbits = startJourneyOrbits(art);
+      });
     });
-  });
-  const stop = () => {
-    stopped = true;
-    cancelAnimationFrame(frame);
-    stopOrbits?.();
-  };
-  reducedMotion.addEventListener("change", stop);
+    stop = () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      stopOrbits?.();
+    };
+  }
+
+  syncMotion();
+  reducedMotion.addEventListener("change", syncMotion);
   return () => {
     stop();
-    reducedMotion.removeEventListener("change", stop);
+    reducedMotion.removeEventListener("change", syncMotion);
   };
+}
+
+const nightGreeting = "Hello, night owl! Ready for a little late-night learning?";
+const greetings = [
+  [5, nightGreeting],
+  [12, "Good morning! Ready to start your day with something new?"],
+  [17, "Good afternoon! Let's make some progress today."],
+  [21, "Good evening! There's always something new to discover."],
+  [29, nightGreeting],
+];
+
+function greetingAt(time) {
+  return greetings.find(([end]) => time.getHours() < end);
+}
+
+function useLocalGreeting() {
+  const [message, setMessage] = useState(() => greetingAt(new Date())[1]);
+
+  useEffect(() => {
+    let timer;
+    function sync() {
+      clearTimeout(timer);
+      const now = new Date();
+      const [end, text] = greetingAt(now);
+      setMessage(text);
+      const next = new Date(now);
+      next.setHours(end, 0, 0, 0);
+      timer = setTimeout(sync, Math.max(100, next - now));
+    }
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    window.addEventListener("focus", sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, []);
+
+  return message;
 }
 
 export function StudentDashboard() {
   const state = useData("/dashboards/student");
   const { user } = useAuth();
+  const greeting = useLocalGreeting();
   const firstName = user?.name?.trim().split(/\s+/)[0];
   return (
     <Load state={state}>
@@ -124,8 +172,8 @@ export function StudentDashboard() {
             <Heading
               className="student-dashboard-greeting"
               eyebrow={false}
-              title={firstName ? `Hi, ${firstName}! 👋` : "Hi there! 👋"}
-              description="Ready to learn something new? Let's keep making progress together."
+              title={firstName ? `Hi, ${firstName}!` : "Hi there!"}
+              description={greeting}
             >
               <Link className="primary" to="/assessments">
                 Take an assessment <ArrowUpRight size={17} />

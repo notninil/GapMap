@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Link,
   Navigate,
+  Outlet,
+  useOutletContext,
   useLocation,
   useNavigate,
   useSearchParams,
@@ -20,7 +22,7 @@ import {
 import { api, errorMessage, clearDrafts } from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorBox } from "../components/UI";
-import ThemeToggle from "../components/ThemeToggle";
+import { ThemeSwitch } from "../components/ThemeToggle";
 import AuthCodeTexture from "../components/AuthCodeTexture";
 import AuthCodeOrbit from "../components/AuthCodeOrbit";
 
@@ -90,11 +92,17 @@ function LearningJourney() {
   );
 }
 
+export function AuthRoutes() {
+  const [dark, setDark] = useState(false);
+  return <Outlet context={{ dark, toggleTheme: () => setDark((value) => !value) }} />;
+}
+
 function AuthShell({ icon: Icon = GraduationCap, eyebrow, title, subtitle, showJourney = false, children }) {
+  const { dark, toggleTheme } = useOutletContext();
   return (
-    <div className="auth-page">
+    <div className="auth-page" data-auth-theme={dark ? "dark" : "light"}>
       {showJourney && <AuthCodeOrbit />}
-      <ThemeToggle floating />
+      <ThemeSwitch floating dark={dark} onToggle={toggleTheme} />
       <aside className={`auth-story${showJourney ? " auth-story--journey" : ""}`}>
         <AuthCodeTexture />
         <Link className="brand" to="/">
@@ -149,19 +157,31 @@ function useAuthForm(initial) {
   const [form, setForm] = useState(initial),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  function beginSubmit() {
+    if (submitting.current) return false;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    return true;
+  }
+  function finishSubmit() {
+    submitting.current = false;
+    setBusy(false);
+  }
   const update = (e) => {
     const { name, value } = e.target;
     setForm((current) => ({ ...current, [name]: value }));
     setError("");
   };
-  return { form, update, error, setError, busy, setBusy };
+  return { form, update, error, setError, busy, beginSubmit, finishSubmit };
 }
 
 export function Login() {
   const { user, setUser } = useAuth(),
     navigate = useNavigate(),
     location = useLocation();
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     email: "",
     password: "",
   });
@@ -174,8 +194,7 @@ export function Login() {
   }, []);
   if (user) return <Navigate to="/" replace />;
   async function signIn(request) {
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       const { data } = await request();
       clearDrafts();
@@ -184,7 +203,7 @@ export function Login() {
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   const submit = (e) => {
@@ -275,7 +294,7 @@ export function Login() {
 export function Register() {
   const { user, setUser } = useAuth(),
     navigate = useNavigate();
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     name: "",
     email: "",
     password: "",
@@ -290,8 +309,7 @@ export function Register() {
       setError("The two passwords don’t match.");
       return;
     }
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       const { confirm, ...payload } = form;
       if (payload.role !== "TEACHER") delete payload.teacherCode;
@@ -302,13 +320,14 @@ export function Register() {
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   return (
     <AuthShell
       eyebrow="LET’S FIND YOUR NEXT STEP"
       title="Start your learning journey"
+      showJourney
       subtitle="Create an account to make learning more personal."
     >
       <form onSubmit={submit} aria-busy={busy}>
@@ -391,22 +410,21 @@ export function Register() {
 
 export function ForgotPassword() {
   const { user } = useAuth();
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     email: "",
   });
   const [sent, setSent] = useState(null);
   if (user) return <Navigate to="/" replace />;
   async function submit(e) {
     e.preventDefault();
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       const { data } = await api.post("/auth/forgot-password", form);
       setSent(data);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   let demoLink = null;
@@ -482,7 +500,7 @@ export function ResetPassword() {
     navigate = useNavigate(),
     [params] = useSearchParams();
   const token = params.get("token") || "";
-  const { form, update, error, setError, busy, setBusy } = useAuthForm({
+  const { form, update, error, setError, busy, beginSubmit, finishSubmit } = useAuthForm({
     password: "",
     confirm: "",
   });
@@ -493,8 +511,7 @@ export function ResetPassword() {
       setError("The two passwords don’t match.");
       return;
     }
-    setBusy(true);
-    setError("");
+    if (!beginSubmit()) return;
     try {
       await api.post("/auth/reset-password", {
         token,
@@ -507,7 +524,7 @@ export function ResetPassword() {
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      finishSubmit();
     }
   }
   if (!token)

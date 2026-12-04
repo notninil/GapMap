@@ -17,13 +17,15 @@ import {
   Users,
   Network,
   LogOut,
+  Settings as SettingsIcon,
   Menu,
   X,
 } from "lucide-react";
 import { api, errorMessage, clearDrafts } from "./api/client";
 import { AuthContext, useAuth } from "./auth";
-import { Login, Register, ForgotPassword, ResetPassword } from "./pages/Auth";
+import { AuthRoutes, Login, Register, ForgotPassword, ResetPassword } from "./pages/Auth";
 import { ErrorBox } from "./components/UI";
+import Settings from "./pages/Settings";
 import ThemeToggle from "./components/ThemeToggle";
 import {
   StudentDashboard,
@@ -35,6 +37,7 @@ import {
 } from "./pages/Reports";
 import { Assessments, Quiz } from "./pages/Assessments";
 import { Topics, Materials, Classes, AssessmentEditor } from "./pages/Manage";
+import { ThemeProvider, useAccountTheme } from "./preferences";
 export { useAuth };
 function Protected({ role }) {
   const { user, ready } = useAuth();
@@ -63,6 +66,7 @@ function Shell() {
         ["/progress", "My progress", ChartNoAxesCombined],
         ["/classes", "My classes", Users],
       ];
+  links.push(["/settings", "Settings", SettingsIcon]);
   async function logout() {
     try {
       await api.post("/auth/logout");
@@ -183,12 +187,18 @@ function Shell() {
 export default function App() {
   const [user, setUser] = useState(null),
     [ready, setReady] = useState(false);
+  const theme = useAccountTheme(user?.id ?? null);
   useEffect(() => {
+    const startup = new AbortController();
     api
-      .get("/auth/me")
-      .then((r) => setUser(r.data))
+      .get("/auth/me", { signal: startup.signal })
+      .then((r) => {
+        if (!startup.signal.aborted) setUser((current) => current ?? r.data);
+      })
       .catch(() => {})
-      .finally(() => setReady(true));
+      .finally(() => {
+        if (!startup.signal.aborted) setReady(true);
+      });
     const id = api.interceptors.response.use(
       (r) => r,
       (e) => {
@@ -199,49 +209,57 @@ export default function App() {
         return Promise.reject(e);
       },
     );
-    return () => api.interceptors.response.eject(id);
+    return () => {
+      startup.abort();
+      api.interceptors.response.eject(id);
+    };
   }, []);
   return (
     <AuthContext.Provider value={{ user, setUser, ready }}>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
-        <Route element={<Protected />}>
-          <Route element={<Shell />}>
-            <Route
-              index
-              element={
-                user?.role === "TEACHER" ? (
-                  <TeacherDashboard />
-                ) : (
-                  <StudentDashboard />
-                )
-              }
-            />
-            <Route path="assessments" element={<Assessments />} />
-            <Route path="classes" element={<Classes />} />
-            <Route path="results/:id" element={<Results />} />
-            <Route element={<Protected role="STUDENT" />}>
-              <Route path="quiz/:id" element={<Quiz />} />
-              <Route path="study-path" element={<StudyPath />} />
-              <Route path="progress" element={<Progress />} />
-            </Route>
-            <Route element={<Protected role="TEACHER" />}>
-              <Route path="topics" element={<Topics />} />
-              <Route path="materials" element={<Materials />} />
-              <Route path="assessments/new" element={<AssessmentEditor />} />
+      <ThemeProvider value={theme}>
+        <Routes>
+          <Route element={<AuthRoutes />}>
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
+          </Route>
+          <Route element={<Protected />}>
+            <Route element={<Shell />}>
               <Route
-                path="assessments/:id/edit"
-                element={<AssessmentEditor />}
+                index
+                element={
+                  user?.role === "TEACHER" ? (
+                    <TeacherDashboard />
+                  ) : (
+                    <StudentDashboard />
+                  )
+                }
               />
-              <Route path="students/:id" element={<StudentReport />} />
+              <Route path="assessments" element={<Assessments />} />
+              <Route path="settings" element={<Settings />} />
+              <Route path="classes" element={<Classes />} />
+              <Route path="results/:id" element={<Results />} />
+              <Route element={<Protected role="STUDENT" />}>
+                <Route path="quiz/:id" element={<Quiz />} />
+                <Route path="study-path" element={<StudyPath />} />
+                <Route path="progress" element={<Progress />} />
+              </Route>
+              <Route element={<Protected role="TEACHER" />}>
+                <Route path="topics" element={<Topics />} />
+                <Route path="materials" element={<Materials />} />
+                <Route path="assessments/new" element={<AssessmentEditor />} />
+                <Route
+                  path="assessments/:id/edit"
+                  element={<AssessmentEditor />}
+                />
+                <Route path="students/:id" element={<StudentReport />} />
+              </Route>
             </Route>
           </Route>
-        </Route>
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </ThemeProvider>
     </AuthContext.Provider>
   );
 }

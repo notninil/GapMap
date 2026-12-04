@@ -1,23 +1,14 @@
-import { useState } from "react";
 import { Sun, Moon } from "lucide-react";
-const KEY = "gapmap-theme";
-function apply(theme) {
-  document.documentElement.dataset.theme = theme;
-  try {
-    localStorage.setItem(KEY, theme);
-  } catch {}
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", theme === "dark" ? "#2a2f3a" : "#e0e5ec");
-}
+import { useTheme } from "../preferences";
+
 export default function ThemeToggle({ floating = false }) {
-  const [dark, setDark] = useState(
-    () => document.documentElement.dataset.theme === "dark",
-  );
-  function toggle() {
-    apply(dark ? "light" : "dark");
-    setDark(!dark);
-  }
+  const { mode, canSelect, toggleTheme } = useTheme();
+  if (!canSelect) return null;
+
+  return <ThemeSwitch dark={mode === "dark"} onToggle={toggleTheme} floating={floating} />;
+}
+
+export function ThemeSwitch({ dark, onToggle, floating = false }) {
   return (
     <button
       type="button"
@@ -26,7 +17,7 @@ export default function ThemeToggle({ floating = false }) {
       aria-label="Dark mode"
       title={dark ? "Switch to light mode" : "Switch to dark mode"}
       className={"theme-toggle" + (floating ? " floating" : "")}
-      onClick={toggle}
+      onClick={onToggle}
     >
       <span className="tt-track">
         <span className="tt-knob">

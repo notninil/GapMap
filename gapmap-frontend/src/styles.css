@@ -8,9 +8,13 @@
    Signal colors drive LEDs, bar fills and LCD digits; the darker "-ink"
    shades are used wherever a signal hue must carry readable text on gray.
    ========================================================================== */
-:root {
+:root,
+.auth-page {
   /* palette */
   --base: #e0e5ec; /* industrial gray */
+  --surface: var(--base);
+  --hover-surface: var(--base);
+  --focus: var(--blue-ink);
   --slate: #2d3748;
   --paper: #f8fafc; /* off-white */
   --ink: #2d3748;
@@ -66,7 +70,8 @@
   font-size: 14px;
 }
 /* ---------- dark theme: same hardware, lights off ---------- */
-:root[data-theme="dark"] {
+:root[data-theme="dark"],
+.auth-page[data-auth-theme="dark"] {
   --base: #2a2f3a;
   --slate: #e6eaf0;
   --ink: #e6eaf0;
@@ -2808,7 +2813,7 @@ a.primary.full {
   user-select: none;
 }
 
-:root[data-theme="dark"] .auth-code-orbit {
+.auth-page[data-auth-theme="dark"] .auth-code-orbit {
   --code-orbit-blue: #60a5fa;
   --code-orbit-cyan: #65c5e3;
   --code-orbit-opacity: .38;
@@ -2903,12 +2908,12 @@ a.primary.full {
   inset: 0;
 }
 
-:root[data-theme="light"] .auth-story--journey > .auth-code-texture {
+.auth-page[data-auth-theme="light"] .auth-story--journey > .auth-code-texture {
   color: #426184;
   opacity: 0.26;
 }
 
-:root[data-theme="dark"] .auth-story > .auth-code-texture {
+.auth-page[data-auth-theme="dark"] .auth-story > .auth-code-texture {
   opacity: 0.14;
 }
 
@@ -2965,9 +2970,9 @@ a.primary.full {
 .auth-journey__ring--analyze { --ring-color: #226bd9; }
 .auth-journey__ring--improve { --ring-color: #ab6500; }
 
-:root[data-theme="dark"] .auth-journey__ring--assess { --ring-color: #29d888; }
-:root[data-theme="dark"] .auth-journey__ring--analyze { --ring-color: #539cff; }
-:root[data-theme="dark"] .auth-journey__ring--improve { --ring-color: #ffb72a; }
+.auth-page[data-auth-theme="dark"] .auth-journey__ring--assess { --ring-color: #29d888; }
+.auth-page[data-auth-theme="dark"] .auth-journey__ring--analyze { --ring-color: #539cff; }
+.auth-page[data-auth-theme="dark"] .auth-journey__ring--improve { --ring-color: #ffb72a; }
 
 .auth-journey text {
   font-size: 18px;
@@ -2988,5 +2993,203 @@ a.primary.full {
   .auth-story--journey > small {
     display: block;
     margin-top: 20px;
+  }
+}
+
+/* Workspace palettes extend the same tokens used by the existing surfaces. */
+:root[data-palette],
+.auth-page[data-auth-theme="dark"] {
+  --line: color-mix(in srgb, var(--ink) 35%, transparent);
+  --stripe: color-mix(in srgb, var(--base) 58%, transparent);
+  --rim: color-mix(in srgb, var(--sh-l) 70%, transparent);
+  --inset: color-mix(in srgb, var(--base) 55%, var(--surface));
+  --slate: var(--ink);
+  --ink-2: color-mix(in srgb, var(--ink) 90%, var(--base));
+  --ink-3: color-mix(in srgb, var(--ink) 86%, var(--base));
+  --led-off: color-mix(in srgb, var(--surface) 80%, var(--ink));
+  --hover-surface: color-mix(in srgb, var(--surface) 92%, var(--accent));
+  --focus: var(--blue-ink);
+}
+.auth-page[data-auth-theme="dark"] {
+  --base: #101827;
+  --surface: #1b2941;
+  --blue: #367bfa;
+  --accent: #73b8ff;
+  --ink: #eaf1ff;
+  --blue-ink: #73b8ff;
+  --action: #235bc2;
+  --lcd: #0d1522;
+  --sh-d: #0b1220;
+  --sh-l: #2c3b55;
+}
+:root[data-palette][data-theme="light"] {
+  --blue-ink: color-mix(in srgb, var(--blue) 62%, black);
+  --action: var(--blue-ink);
+  --sh-d: color-mix(in srgb, var(--base) 76%, var(--ink));
+  --sh-l: color-mix(in srgb, var(--base) 36%, white);
+}
+:root[data-palette][data-theme="dark"] {
+  --blue-ink: var(--accent);
+  --action: color-mix(in srgb, var(--blue) 53%, black);
+  --lcd: color-mix(in srgb, var(--base) 72%, black);
+  --sh-d: color-mix(in srgb, var(--base) 68%, black);
+  --sh-l: color-mix(in srgb, var(--surface) 88%, var(--accent));
+}
+
+:root[data-palette] :is(.sidebar, .card, .metric, .hero-card),
+.auth-page[data-auth-theme="dark"] .auth-form > div {
+  background-color: var(--surface);
+}
+:root[data-palette] :is(input:not([type="radio"], [type="checkbox"]), textarea, select),
+.auth-page[data-auth-theme="dark"] :is(input, select) {
+  background-color: var(--inset);
+}
+:root[data-palette] .primary,
+.auth-page[data-auth-theme="dark"] .primary {
+  background: linear-gradient(145deg, var(--action), color-mix(in srgb, var(--action) 85%, black));
+  color: var(--paper);
+}
+:root[data-palette] .primary:active,
+.auth-page[data-auth-theme="dark"] .primary:active {
+  box-shadow: inset 3px 3px 7px color-mix(in srgb, var(--action) 66%, black);
+}
+:root[data-palette] :is(input, textarea, select):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: var(--sink-sm);
+}
+:root[data-palette] .student-workspace :focus-visible {
+  outline-color: var(--focus);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-transition] :is(body, .sidebar, .card, .metric, .hero-card) {
+    transition: background-color 280ms ease, color 280ms ease, box-shadow 280ms ease;
+  }
+}
+
+.settings-sections {
+  display: grid;
+  gap: 24px;
+}
+.settings-card {
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+}
+.settings-card h2, .settings-card h3, .settings-card p, .settings-card dl {
+  margin: 0;
+}
+.settings-card h2 { font-size: 1.25rem; }
+.settings-mode {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.settings-card h3 { font-size: 1.05rem; }
+.settings-account, .settings-password fieldset, .settings-palettes {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.settings-account dt { color: var(--ink-2); }
+.settings-account dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.settings-password {
+  display: grid;
+  gap: 14px;
+  justify-items: start;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.settings-password fieldset { width: 100%; min-width: 0; }
+.settings-password-input input { min-height: 44px; border: 1px solid var(--line); }
+.settings-password-input .icon-button { min-width: 34px; min-height: 34px; }
+.settings-password-input :is(.field-hint, .settings-field-error) { margin-top: 6px; }
+.settings-password [role="status"]:empty { position: absolute; }
+.settings-field-error { color: var(--err-text); }
+.settings-success { color: var(--green-ink); }
+
+.settings-palette {
+  display: grid;
+  position: relative;
+  gap: 10px;
+  border-radius: 12px;
+  border: 2px solid var(--rim);
+  padding: 14px;
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--raise-sm);
+  cursor: pointer;
+  transition: transform 280ms ease, background-color 280ms ease, color 280ms ease, box-shadow 280ms ease;
+}
+.settings-palette input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.settings-palette:has(:checked) { border-color: var(--focus); }
+.settings-palette:has(input:focus-visible),
+.settings-card button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+.settings-palette-name {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.settings-palette-name svg { color: var(--focus); }
+.settings-swatches {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.settings-swatches span { height: 24px; }
+.settings-password button {
+  transition: transform 280ms ease, box-shadow 280ms ease, color 280ms ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .settings-palette:hover {
+    background: var(--hover-surface);
+    box-shadow: var(--raise);
+    transform: translateY(-2px) scale(1.015);
+  }
+  .settings-password-input input:hover { border-color: var(--focus); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-palette:hover,
+  .settings-card button:is(:hover, :active) {
+    transform: none;
+  }
+  .sidebar nav a.active::after,
+  .topbar strong::before,
+  .badge.pending::before,
+  .question-dots button.current::after {
+    animation: none;
+  }
+}
+
+.auth-page .theme-toggle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .auth-page,
+  .auth-page :is(.auth-story, .auth-form > div, input, select, .tt-track, .icon-box) {
+    transition: background-color 280ms ease, box-shadow 280ms ease;
+  }
+  .auth-page .tt-knob {
+    transition: transform 300ms var(--spring), background-color 280ms ease, box-shadow 280ms ease;
   }
 }
