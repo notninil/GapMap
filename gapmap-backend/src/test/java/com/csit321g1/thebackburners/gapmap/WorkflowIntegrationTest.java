@@ -122,6 +122,8 @@ class WorkflowIntegrationTest {
 
     mvc.perform(get("/api/auth/me").cookie(invalid)).andExpect(status().isUnauthorized());
     mvc.perform(get("/api/auth/me").cookie(expired)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(invalid)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(expired)).andExpect(status().isUnauthorized());
     mvc.perform(
             post("/api/auth/login")
                 .cookie(
@@ -1297,6 +1299,119 @@ class WorkflowIntegrationTest {
     assertEquals(Boolean.FALSE, jdbc.queryForObject(
         "select published from assessments where id = ?", Boolean.class, id));
     assertEquals(persistedResult, getJson(resultPath, student));
+  }
+
+  @Test
+  void assessmentListPreservesSummaryFieldsAndVisibilityAcrossClassrooms() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    assertTrue(getJson("/api/assessments", student).isEmpty());
+    assertTrue(getJson("/api/assessments", otherTeacher).isEmpty());
+
+    long firstRoom = masteryClassroom(teacher, student);
+    long secondRoom = masteryClassroom(teacher, student);
+    long privateRoom = masteryClassroom(teacher, peer);
+    long otherRoom = masteryClassroom(otherTeacher, student);
+    long firstTopic = assessmentTopic(teacher);
+    long secondTopic = assessmentTopic(teacher);
+    long otherTopic = assessmentTopic(otherTeacher);
+
+    var first = createListAssessment(teacher, firstRoom, firstTopic, true, 1);
+    var second = createListAssessment(teacher, secondRoom, secondTopic, true, 2);
+    var draft = createListAssessment(teacher, firstRoom, firstTopic, false, 1);
+    var hidden = createListAssessment(teacher, privateRoom, firstTopic, true, 1);
+    var foreign = createListAssessment(otherTeacher, otherRoom, otherTopic, true, 1);
+    var archived = createListAssessment(teacher, firstRoom, firstTopic, true, 1);
+
+    long firstId = first.get("id").asLong();
+    long secondId = second.get("id").asLong();
+    jdbc.update("update assessments set archived = true where id = ?", archived.get("id").asLong());
+    jdbc.update("update assessments set topic_id = null where id = ?", secondId);
+    long peerId = getJson("/api/auth/me", peer).get("id").asLong();
+    jdbc.update("""
+        insert into attempts
+          (total_score, assessment_id, student_id, submitted_at, payload_hash, submission_key)
+        values (0, ?, ?, current_timestamp, ?, ?)
+        """, firstId, peerId, "0".repeat(64), UUID.randomUUID().toString());
+
+    var studentRows = getJson("/api/assessments", student);
+    var teacherRows = getJson("/api/assessments", teacher);
+    assertEquals(json.valueToTree(List.of(
+        listSummary(first, true, false, 1),
+        listSummary(second, false, true, 2),
+        listSummary(foreign, false, false, 1))), studentRows);
+    assertEquals(json.valueToTree(List.of(
+        listSummary(hidden, false, false, 1),
+        listSummary(draft, false, false, 1),
+        listSummary(second, false, true, 2),
+        listSummary(first, true, false, 1))), teacherRows);
+
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    jdbc.update("update users set token_version = coalesce(token_version, 0) + 1 where id = ?", studentId);
+    mvc.perform(get("/api/assessments").cookie(student)).andExpect(status().isUnauthorized());
+  }
+
+  private JsonNode createListAssessment(
+      Cookie teacher, long room, long topic, boolean published, int questions) throws Exception {
+    return assessmentRequest(post("/api/assessments"), teacher, Map.of(
+        "title", "Assessment list fixture", "classRoomId", room, "topicId", topic,
+        "miniQuiz", true, "published", published,
+        "questions", Collections.nCopies(questions, assessmentQuestion(topic, "EASY"))), 200);
+  }
+
+  private JsonNode listSummary(JsonNode detail, boolean locked, boolean nullTopic, int questionCount) {
+    var summary = (tools.jackson.databind.node.ObjectNode) detail.deepCopy();
+    summary.putArray("questions");
+    summary.put("locked", locked);
+    summary.put("questionCount", questionCount);
+    if (nullTopic) summary.putNull("topicId");
+    return summary;
+  }
+
+  @Test
+  void assessmentListUsesThreeSelectsForBothRolesAtEveryFixtureSize() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    long firstRoom = masteryClassroom(teacher, student);
+    long secondRoom = masteryClassroom(teacher, student);
+    long firstTopic = assessmentTopic(teacher);
+    long secondTopic = assessmentTopic(teacher);
+    var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.hibernate.SQL");
+    var previousLevel = logger.getLevel();
+    var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+    appender.start();
+    logger.addAppender(appender);
+    logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+    try {
+      int inserted = 0;
+      for (int size : List.of(7, 25, 100)) {
+        while (inserted < size) {
+          boolean first = inserted++ % 2 == 0;
+          jdbc.update("""
+              insert into assessments
+                (title, class_room_id, created_by_id, topic_id, mini_quiz, published, archived, version)
+              values (?, ?, ?, ?, false, true, false, 0)
+              """, "Assessment " + inserted, first ? firstRoom : secondRoom, teacherId,
+              first ? firstTopic : secondTopic);
+        }
+        for (var caller : List.of(student, teacher)) {
+          appender.list.clear();
+          assertEquals(size, getJson("/api/assessments", caller).size());
+          long selects = appender.list.stream()
+              .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+              .filter(sql -> sql.stripLeading().toLowerCase(Locale.ROOT).startsWith("select "))
+              .count();
+          assertEquals(3, selects, "SELECT count with " + size + " assessments");
+        }
+      }
+    } finally {
+      logger.detachAppender(appender);
+      logger.setLevel(previousLevel);
+      appender.stop();
+    }
   }
 
   private boolean assessmentListed(Cookie caller, long id) throws Exception {

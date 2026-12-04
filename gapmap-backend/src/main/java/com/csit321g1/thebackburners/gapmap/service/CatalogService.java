@@ -125,17 +125,22 @@ public class CatalogService {
 
   public List<AssessmentView> assessments() {
     var u = access.current();
-    List<Assessment> list =
-        u.role == Role.TEACHER
-            ? assessments.findByCreatedByIdAndArchivedFalseOrderByIdDesc(u.id)
-            : assessments.findAll().stream()
-                .filter(
-                    a ->
-                        !a.archived
-                            && a.published
-                            && a.classRoom.students.stream().anyMatch(s -> s.id.equals(u.id)))
-                .toList();
-    return list.stream().map(a -> assessmentView(a, false)).toList();
+    var summaries = u.role == Role.TEACHER
+        ? assessments.listForTeacher(u.id)
+        : assessments.listForStudent(u.id);
+    return summaries.stream()
+        .map(a -> new AssessmentView(
+            a.getId(),
+            a.getTitle(),
+            a.getClassRoomId(),
+            a.getClassName(),
+            a.getMiniQuiz(),
+            a.getTopicId(),
+            a.getPublished(),
+            a.getLocked(),
+            Math.toIntExact(a.getQuestionCount()),
+            List.of()))
+        .toList();
   }
 
   public AssessmentView assessment(Long id) {
