@@ -1,23 +1,51 @@
 package com.csit321g1.thebackburners.gapmap.dto;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Instant;
 import java.util.*;
+import tools.jackson.databind.JsonNode;
 
 import com.csit321g1.thebackburners.gapmap.entity.*;
 
 public class Dtos {
-  public record Login(@Email @NotBlank String email, @NotBlank String password) {}
+  public record Login(@Email @NotBlank String email, @NotBlank String password) {
+    @Override
+    public String toString() {
+      return "Login[redacted]";
+    }
+  }
 
   public record Register(
       @NotBlank @Size(max = 100) String name,
       @Email @NotBlank @Size(max = 200) String email,
       @Size(min = 8, max = 72) @NotBlank String password,
       @NotNull Role role,
-      String teacherCode) {}
+      String teacherCode) {
+    @Override
+    public String toString() {
+      return "Register[redacted]";
+    }
+  }
 
   public record ForgotPassword(@Email @NotBlank @Size(max = 200) String email) {}
+
+  public record ChangePassword(String currentPassword, String newPassword) {
+    @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
+    public static ChangePassword fromJson(
+        @JsonProperty("currentPassword") JsonNode current,
+        @JsonProperty("newPassword") JsonNode replacement) {
+      return new ChangePassword(current != null && current.isTextual() ? current.asText() : null,
+          replacement != null && replacement.isTextual() ? replacement.asText() : null);
+    }
+
+    @Override
+    public String toString() {
+      return "ChangePassword[redacted]";
+    }
+  }
 
   public record ResetPassword(
       @NotBlank @Size(max = 200) String token, @Size(min = 8, max = 72) @NotBlank String password) {

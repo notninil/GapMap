@@ -52,6 +52,7 @@ class WorkflowIntegrationTest {
   @Autowired AuthService authService;
   @Autowired JdbcTemplate jdbc;
   @Autowired PasswordResetTokenRepository resets;
+  @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
   @Autowired com.csit321g1.thebackburners.gapmap.service.CatalogService catalog;
   @MockitoBean PasswordResetMail resetMail;
   @Autowired org.springframework.security.oauth2.jwt.JwtEncoder jwtEncoder;
@@ -2401,6 +2402,232 @@ class WorkflowIntegrationTest {
                 .contentType("application/json")
                 .content(json.writeValueAsString(body)))
         .andExpect(status().isBadRequest());
+  }
+
+  private static final String CHANGE_PASSWORD = "/api/auth/change-password";
+  private static final String INITIAL_PASSWORD = "GapMap123!";
+  private static final String REPLACEMENT_PASSWORD = "Replacement123!";
+
+  @Test
+  @ExtendWith(OutputCaptureExtension.class)
+  void passwordChangeRotatesEverySessionAndInvalidatesOutstandingResetLinks(CapturedOutput output)
+      throws Exception {
+    var original = registerSubmissionUser(Role.STUDENT);
+    var profile = getJson("/api/auth/me", original);
+    long id = profile.get("id").asLong();
+    String email = profile.get("email").asText();
+    var other = registerSubmissionUser(Role.STUDENT);
+    long otherId = getJson("/api/auth/me", other).get("id").asLong();
+    var before = users.findById(id).orElseThrow();
+    var otherBefore = users.findById(otherId).orElseThrow();
+    assertNull(before.tokenVersion);
+    var otherSession = sessionFor(before, Instant.now().minusSeconds(10), Role.STUDENT);
+    assertNotEquals(original.getValue(), otherSession.getValue());
+    assertEquals(profile, getJson("/api/auth/me", otherSession));
+    String resetLink = insertPasswordReset(id);
+    String replacement = "é".repeat(36);
+    var request = Map.of("currentPassword", INITIAL_PASSWORD, "newPassword", replacement, "userId", otherId);
+    var changed = mvc.perform(post(CHANGE_PASSWORD).cookie(original).header("Origin", origin)
+            .contentType("application/json").content(json.writeValueAsString(request)))
+        .andExpect(status().isOk()).andReturn();
+    assertEquals(profile, json.readTree(changed.getResponse().getContentAsByteArray()));
+    String header = changed.getResponse().getHeader("Set-Cookie");
+    for (String flag : List.of("HttpOnly", "SameSite=Strict", "Path=/api", "Max-Age=28800")) {
+      assertTrue(header.contains(flag));
+    }
+    var fresh = cookieOf(changed);
+    var after = users.findById(id).orElseThrow();
+    assertEquals(before.version() + 1, after.version());
+    assertNotEquals(before.passwordHash, after.passwordHash);
+    assertTrue(passwords.matches(replacement, after.passwordHash));
+    assertEquals(otherBefore.passwordHash, users.findById(otherId).orElseThrow().passwordHash);
+    assertEquals(otherBefore.version(), users.findById(otherId).orElseThrow().version());
+    for (var stale : List.of(original, otherSession)) {
+      mvc.perform(get("/api/auth/me").cookie(stale)).andExpect(status().isUnauthorized());
+      assessmentRequest(post(CHANGE_PASSWORD), stale, request, 401);
+    }
+    assertEquals(profile, getJson("/api/auth/me", fresh));
+    assertEquals(otherId, getJson("/api/auth/me", other).get("id").asLong());
+    send("/api/auth/login", Map.of("email", email, "password", INITIAL_PASSWORD), 401);
+    send("/api/auth/login", Map.of("email", email, "password", replacement), 200);
+    send("/api/auth/reset-password", Map.of("token", resetLink, "password", "Another123!"), 400);
+    assertFalse(output.getAll().contains(INITIAL_PASSWORD));
+    assertFalse(output.getAll().contains(replacement));
+    assertFalse(output.getAll().contains(after.passwordHash));
+  }
+
+  @Test
+  void passwordChangeRejectsInvalidInputsAndSessionsWithoutChangingAccount() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long id = getJson("/api/auth/me", teacher).get("id").asLong();
+    var before = users.findById(id).orElseThrow();
+    var request = passwordChangeBody(REPLACEMENT_PASSWORD);
+    assessmentRequest(post(CHANGE_PASSWORD), null, request, 401);
+    for (var invalid : List.of(
+        Map.of("newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", INITIAL_PASSWORD),
+        Map.of("currentPassword", true, "newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", INITIAL_PASSWORD, "newPassword", 12345678),
+        Map.of("currentPassword", "    ", "newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", "incorrect", "newPassword", REPLACEMENT_PASSWORD),
+        Map.of("currentPassword", "x".repeat(73), "newPassword", REPLACEMENT_PASSWORD),
+        passwordChangeBody("short"), passwordChangeBody(" ".repeat(8)),
+        passwordChangeBody("é".repeat(37)), passwordChangeBody(INITIAL_PASSWORD))) {
+      var response = mvc.perform(post(CHANGE_PASSWORD).cookie(teacher).header("Origin", origin)
+              .contentType("application/json").content(json.writeValueAsString(invalid)))
+          .andExpect(status().isBadRequest()).andReturn().getResponse();
+      assertNull(response.getHeader("Set-Cookie"));
+      assertFalse(response.getContentAsString().contains(INITIAL_PASSWORD));
+      assertFalse(response.getContentAsString().contains(REPLACEMENT_PASSWORD));
+      assertFalse(response.getContentAsString().contains(before.passwordHash));
+      if ("incorrect".equals(invalid.get("currentPassword"))) {
+        assertEquals("Current password is incorrect",
+            json.readTree(response.getContentAsByteArray()).get("message").asText());
+      }
+    }
+    for (var invalidOrigin : List.of("", "https://other.example.test")) {
+      var call = post(CHANGE_PASSWORD).cookie(teacher).contentType("application/json")
+          .content(json.writeValueAsString(request));
+      if (!invalidOrigin.isEmpty()) call.header("Origin", invalidOrigin);
+      mvc.perform(call).andExpect(status().isForbidden());
+    }
+    var expired = sessionFor(before, Instant.now().minusSeconds(7200), Role.TEACHER);
+    var mismatch = sessionFor(before, Instant.now(), Role.STUDENT);
+    String token = teacher.getValue();
+    int signature = token.lastIndexOf('.') + 1;
+    var invalidSignature = new Cookie(teacher.getName(), token.substring(0, signature)
+        + (token.charAt(signature) == 'A' ? 'B' : 'A') + token.substring(signature + 1));
+    for (var invalid : List.of(expired, mismatch, invalidSignature)) {
+      assessmentRequest(post(CHANGE_PASSWORD), invalid, request, 401);
+    }
+    var after = users.findById(id).orElseThrow();
+    assertEquals(before.passwordHash, after.passwordHash);
+    assertEquals(before.tokenVersion, after.tokenVersion);
+  }
+
+  @Test
+  void concurrentPasswordChangesAndResetRedemptionHaveOneWinner() throws Exception {
+    for (boolean raceReset : List.of(false, true)) {
+      var teacher = registerSubmissionUser(Role.TEACHER);
+      long id = getJson("/api/auth/me", teacher).get("id").asLong();
+      String resetLink = insertPasswordReset(id);
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
+      var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      try {
+        var first = pool.submit(() -> passwordRaceRequest(barrier, CHANGE_PASSWORD, teacher,
+            passwordChangeBody(REPLACEMENT_PASSWORD)));
+        var second = pool.submit(() -> passwordRaceRequest(barrier,
+            raceReset ? "/api/auth/reset-password" : CHANGE_PASSWORD, teacher,
+            raceReset ? Map.of("token", resetLink, "password", "Competing123!")
+                : passwordChangeBody("Competing123!")));
+        var left = first.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        var right = second.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        boolean changeWon = left.getResponse().getStatus() == 200;
+        assertNotEquals(changeWon, right.getResponse().getStatus() == 200);
+        var rejected = changeWon ? right.getResponse() : left.getResponse();
+        assertTrue(Set.of(400, 401, 403).contains(rejected.getStatus()));
+        assertNull(rejected.getHeader("Set-Cookie"));
+        var account = users.findById(id).orElseThrow();
+        assertEquals(1, account.version());
+        assertTrue(passwords.matches(changeWon ? REPLACEMENT_PASSWORD : "Competing123!", account.passwordHash));
+        if (changeWon || !raceReset) {
+          assertEquals(id, getJson("/api/auth/me", cookieOf(changeWon ? left : right)).get("id").asLong());
+        }
+        mvc.perform(get("/api/auth/me").cookie(teacher)).andExpect(status().isUnauthorized());
+        assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Stale session"), 401);
+        send("/api/auth/reset-password", Map.of("token", resetLink, "password", "Another123!"), 400);
+      } finally {
+        pool.shutdownNow();
+      }
+    }
+  }
+
+  @Test
+  void passwordChangeRollsBackAndRevalidatesRoleVersionAndDeletedAccounts() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long id = getJson("/api/auth/me", teacher).get("id").asLong();
+    var before = users.findById(id).orElseThrow();
+    String resetLink = insertPasswordReset(id);
+    var principal = new com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount(
+        id, before.name, before.email, before.role, before.version());
+    var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+    context.setAuthentication(org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+        .authenticated(principal, null, principal.getAuthorities()));
+    var input = new com.csit321g1.thebackburners.gapmap.dto.Dtos.ChangePassword(
+        INITIAL_PASSWORD, REPLACEMENT_PASSWORD);
+    try {
+      org.springframework.security.core.context.SecurityContextHolder.setContext(context);
+      new org.springframework.transaction.support.TransactionTemplate(transactions)
+          .executeWithoutResult(status -> {
+            assertEquals(1, authService.changePassword(input).version());
+            status.setRollbackOnly();
+          });
+      var rolledBack = users.findById(id).orElseThrow();
+      assertEquals(before.passwordHash, rolledBack.passwordHash);
+      assertEquals(before.tokenVersion, rolledBack.tokenVersion);
+      assertEquals(1, jdbc.queryForObject(
+          "select count(*) from password_reset_tokens where user_id = ? and used_at is null", Integer.class, id));
+      jdbc.update("update users set role = 'STUDENT' where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> authService.changePassword(input));
+      jdbc.update("update users set role = 'TEACHER', token_version = 1 where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> authService.changePassword(input));
+      assertEquals(before.passwordHash, users.findById(id).orElseThrow().passwordHash);
+      jdbc.update("update users set token_version = ? where id = ?", Integer.MAX_VALUE, id);
+      var maximum = users.findById(id).orElseThrow();
+      var maxSession = sessionFor(maximum, Instant.now(), Role.TEACHER);
+      var failed = mvc.perform(post(CHANGE_PASSWORD).cookie(maxSession).header("Origin", origin)
+              .contentType("application/json").content(json.writeValueAsString(passwordChangeBody(REPLACEMENT_PASSWORD))))
+          .andExpect(status().isInternalServerError()).andReturn().getResponse();
+      assertNull(failed.getHeader("Set-Cookie"));
+      assertEquals(before.passwordHash, users.findById(id).orElseThrow().passwordHash);
+      assertEquals(Integer.MAX_VALUE, users.findById(id).orElseThrow().version());
+      jdbc.update("delete from password_reset_tokens where user_id = ?", id);
+      jdbc.update("delete from users where id = ?", id);
+      org.springframework.security.core.context.SecurityContextHolder.setContext(context);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> authService.changePassword(input));
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+    assessmentRequest(post(CHANGE_PASSWORD), teacher, passwordChangeBody(REPLACEMENT_PASSWORD), 401);
+    send("/api/auth/reset-password", Map.of("token", resetLink, "password", "Another123!"), 400);
+  }
+
+  private Map<String, String> passwordChangeBody(String replacement) {
+    return Map.of("currentPassword", INITIAL_PASSWORD, "newPassword", replacement);
+  }
+
+  private String insertPasswordReset(long id) throws Exception {
+    String token = UUID.randomUUID().toString();
+    String hash = HexFormat.of().formatHex(
+        MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+    Instant now = Instant.now();
+    jdbc.update("""
+        insert into password_reset_tokens (user_id, token_hash, created_at, expires_at)
+        values (?, ?, ?, ?)
+        """, id, hash, Timestamp.from(now), Timestamp.from(now.plusSeconds(1800)));
+    return token;
+  }
+
+  private Cookie sessionFor(User account, Instant issued, Role role) {
+    var claims = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+        .subject(account.id.toString()).issuedAt(issued).expiresAt(issued.plusSeconds(3600))
+        .claim("role", role.name()).claim("tv", account.version()).build();
+    String token = jwtEncoder.encode(org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+        org.springframework.security.oauth2.jwt.JwsHeader.with(
+            org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(), claims))
+        .getTokenValue();
+    return new Cookie("gapmap_session", token);
+  }
+
+  private org.springframework.test.web.servlet.MvcResult passwordRaceRequest(
+      java.util.concurrent.CyclicBarrier barrier, String path, Cookie session, Map<String, String> body)
+      throws Exception {
+    barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+    return mvc.perform(post(path).cookie(session).header("Origin", origin)
+        .contentType("application/json").content(json.writeValueAsString(body))).andReturn();
   }
 
   Cookie cookieOf(org.springframework.test.web.servlet.MvcResult r) {
