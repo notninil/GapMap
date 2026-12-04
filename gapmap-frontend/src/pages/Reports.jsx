@@ -35,9 +35,82 @@ import {
   label,
   downloadCSV,
 } from "../components/UI";
+function startJourneyOrbits(art) {
+  const tracks = [...art.querySelectorAll(".orbit")];
+  const orbits = [
+    { node: art.querySelector(".journey-node.middle"), track: 0, turn: 360, entrance: 2800, period: 28000 },
+    { node: art.querySelector(".journey-node.last"), track: 1, turn: -360, entrance: 3300, period: 33000 },
+  ];
+  function measure({ node, track }) {
+    const ring = tracks[track].getBoundingClientRect();
+    const bounds = node.getBoundingClientRect();
+    const transform = getComputedStyle(node).transform;
+    const { e, f } = new DOMMatrix(transform === "none" ? undefined : transform);
+    const x = ring.left + ring.width / 2 - (bounds.left + bounds.width / 2 - e);
+    const y = ring.top + ring.height / 2 - (bounds.top + bounds.height / 2 - f);
+    node.style.setProperty("--journey-x", `${x}px`);
+    node.style.setProperty("--journey-y", `${y}px`);
+    node.style.setProperty("--journey-radius", `${(ring.width + tracks[track + 1].offsetWidth) / 4}px`);
+    return Math.atan2(-y, -x) * 180 / Math.PI;
+  }
+
+  const start = document.timeline.currentTime;
+  const animations = orbits.flatMap((orbit) => {
+    const { node, turn, entrance, period } = orbit;
+    const angle = measure(orbit);
+    // Counter-rotate the node so its icon stays upright as its center travels.
+    const position = (degrees) =>
+      `translate(var(--journey-x), var(--journey-y)) rotate(${degrees}deg) translateX(var(--journey-radius)) rotate(${-degrees}deg)`;
+    const frames = [{ transform: position(angle) }, { transform: position(angle + turn) }];
+
+    // Match the entrance's ending angular velocity to the linear orbit.
+    const easing = `cubic-bezier(.35, 0, .6, ${1 - 0.4 * entrance / period})`;
+    const intro = node.animate(frames, { duration: entrance, easing });
+    const loop = node.animate(frames, { delay: entrance, duration: period, iterations: Infinity });
+    intro.startTime = loop.startTime = start;
+    return [intro, loop];
+  });
+
+  const observer = new ResizeObserver(() => orbits.forEach(measure));
+  observer.observe(art);
+  return () => {
+    observer.disconnect();
+    animations.forEach((animation) => animation.cancel());
+  };
+}
+
+function animateStudentJourney(art) {
+  if (!art) return;
+
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  if (reducedMotion.matches) return;
+
+  let stopOrbits;
+  let frame;
+  let stopped = false;
+  // The hero's height depends on its text wrapping after fonts load.
+  document.fonts.ready.then(() => {
+    if (stopped || reducedMotion.matches) return;
+    frame = requestAnimationFrame(() => {
+      stopOrbits = startJourneyOrbits(art);
+    });
+  });
+  const stop = () => {
+    stopped = true;
+    cancelAnimationFrame(frame);
+    stopOrbits?.();
+  };
+  reducedMotion.addEventListener("change", stop);
+  return () => {
+    stop();
+    reducedMotion.removeEventListener("change", stop);
+  };
+}
+
 export function StudentDashboard() {
   const state = useData("/dashboards/student");
   const { user } = useAuth();
+  const firstName = user?.name?.trim().split(/\s+/)[0];
   return (
     <Load state={state}>
       {(d) => {
@@ -49,9 +122,10 @@ export function StudentDashboard() {
         return (
           <>
             <Heading
-              eyebrow="A CLEARER PICTURE OF YOUR LEARNING"
-              title={`Let’s keep growing, ${user.name.split(" ")[0]}.`}
-              description="Your strengths, your next steps, and the progress in between."
+              className="student-dashboard-greeting"
+              eyebrow={false}
+              title={firstName ? `Hi, ${firstName}! 👋` : "Hi there! 👋"}
+              description="Ready to learn something new? Let's keep making progress together."
             >
               <Link className="primary" to="/assessments">
                 Take an assessment <ArrowUpRight size={17} />
@@ -80,7 +154,7 @@ export function StudentDashboard() {
                   <ArrowRight size={17} />
                 </Link>
               </div>
-              <div className="journey-art" aria-hidden="true">
+              <div className="journey-art" ref={animateStudentJourney} aria-hidden="true">
                 <div className="orbit one" />
                 <div className="orbit two" />
                 <div className="orbit three" />
@@ -96,7 +170,7 @@ export function StudentDashboard() {
                 <span className="art-label">One step closer.</span>
               </div>
             </div>
-            <div className="metrics">
+            <div className="metrics student-dashboard-metrics">
               <Metric
                 title="Latest assessment"
                 value={latest ? percent(latest.totalScore) : "—"}

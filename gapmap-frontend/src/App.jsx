@@ -78,7 +78,7 @@ function Shell() {
     setUser(null);
   }
   return (
-    <div className="app-shell">
+    <div className={teacher ? "app-shell" : "app-shell student-workspace"}>
       {open && (
         <button
           className="overlay"
@@ -125,7 +125,7 @@ function Shell() {
         <div className="profile">
           <div className="avatar">
             {user.name
-              .split(" ")
+              ?.split(" ")
               .map((x) => x[0])
               .slice(0, 2)
               .join("")}

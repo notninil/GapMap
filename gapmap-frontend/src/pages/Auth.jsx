@@ -21,6 +21,8 @@ import { api, errorMessage, clearDrafts } from "../api/client";
 import { useAuth } from "../auth";
 import { ErrorBox } from "../components/UI";
 import ThemeToggle from "../components/ThemeToggle";
+import AuthCodeTexture from "../components/AuthCodeTexture";
+import AuthCodeOrbit from "../components/AuthCodeOrbit";
 
 function Notice({ children }) {
   return children ? (
@@ -72,11 +74,29 @@ function PasswordField({
   );
 }
 
-function AuthShell({ icon: Icon = GraduationCap, eyebrow, title, subtitle, children }) {
+function LearningJourney() {
+  return (
+    <div className="auth-journey" role="img" aria-label="Your learning journey: Assess, Analyze, Improve">
+      <svg viewBox="0 0 390 146" aria-hidden="true" focusable="false">
+        <path className="auth-journey__connector" d="M77 48.2 L167 64.8 M223 64.8 L313 48.2" />
+        <circle className="auth-journey__ring auth-journey__ring--assess" cx="49" cy="43" r="29" />
+        <circle className="auth-journey__ring auth-journey__ring--analyze" cx="195" cy="70" r="29" />
+        <circle className="auth-journey__ring auth-journey__ring--improve" cx="341" cy="43" r="29" />
+        <text x="49" y="93" textAnchor="middle">Assess</text>
+        <text x="195" y="120" textAnchor="middle">Analyze</text>
+        <text x="341" y="93" textAnchor="middle">Improve</text>
+      </svg>
+    </div>
+  );
+}
+
+function AuthShell({ icon: Icon = GraduationCap, eyebrow, title, subtitle, showJourney = false, children }) {
   return (
     <div className="auth-page">
+      {showJourney && <AuthCodeOrbit />}
       <ThemeToggle floating />
-      <aside className="auth-story">
+      <aside className={`auth-story${showJourney ? " auth-story--journey" : ""}`}>
+        <AuthCodeTexture />
         <Link className="brand" to="/">
           <Waypoints />
           <span>
@@ -96,21 +116,19 @@ function AuthShell({ icon: Icon = GraduationCap, eyebrow, title, subtitle, child
             Understand where you are. Discover what comes next. Build
             confidence, one topic at a time.
           </p>
-          <div className="map-art">
-            <span>
-              Variables <b>✓</b>
-            </span>
-            <i />
-            <span>
-              Loops <b>↗</b>
-            </span>
-            <i />
-            <span>
-              Arrays <b>○</b>
-            </span>
-          </div>
+          {showJourney ? (
+            <LearningJourney />
+          ) : (
+            <div className="map-art">
+              <span>Variables <b>✓</b></span>
+              <i />
+              <span>Loops <b>↗</b></span>
+              <i />
+              <span>Arrays <b>○</b></span>
+            </div>
+          )}
         </div>
-        <small>GAPMAP / LEARNING WITH DIRECTION</small>
+        <small>GAPMAP / LEARNING WITH DIRECTION{showJourney && "."}</small>
       </aside>
       <main className="auth-form">
         <div>
@@ -131,7 +149,11 @@ function useAuthForm(initial) {
   const [form, setForm] = useState(initial),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const update = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const update = (e) => {
+    const { name, value } = e.target;
+    setForm((current) => ({ ...current, [name]: value }));
+    setError("");
+  };
   return { form, update, error, setError, busy, setBusy };
 }
 
@@ -171,11 +193,12 @@ export function Login() {
   };
   return (
     <AuthShell
+      showJourney
       eyebrow="LET’S FIND YOUR NEXT STEP"
       title="Welcome back."
-      subtitle="Your next breakthrough starts with a little insight."
+      subtitle="Sign in to continue your learning journey."
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} aria-busy={busy}>
         <Notice>{location.state?.notice}</Notice>
         <label>
           Email address
@@ -202,7 +225,7 @@ export function Login() {
           </Link>
         </div>
         <ErrorBox error={error} />
-        <button className="primary full" disabled={busy}>
+        <button className="primary full" type="submit" disabled={busy}>
           {busy ? "Please wait…" : "Sign in"} <ArrowUpRight size={18} />
         </button>
       </form>
@@ -288,7 +311,7 @@ export function Register() {
       title="Start your learning journey"
       subtitle="Create an account to make learning more personal."
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} aria-busy={busy}>
         <label>
           Full name
           <input
@@ -352,7 +375,7 @@ export function Register() {
           </label>
         )}
         <ErrorBox error={error} />
-        <button className="primary full" disabled={busy}>
+        <button className="primary full" type="submit" disabled={busy}>
           {busy ? "Please wait…" : "Create account"} <ArrowUpRight size={18} />
         </button>
       </form>
@@ -423,7 +446,7 @@ export function ForgotPassword() {
         </>
       ) : (
         <>
-          <form onSubmit={submit}>
+          <form onSubmit={submit} aria-busy={busy}>
             <label>
               Email address
               <input
@@ -437,7 +460,7 @@ export function ForgotPassword() {
               />
             </label>
             <ErrorBox error={error} />
-            <button className="primary full" disabled={busy}>
+            <button className="primary full" type="submit" disabled={busy}>
               {busy ? "Please wait…" : "Send reset link"}{" "}
               <ArrowUpRight size={18} />
             </button>
@@ -507,7 +530,7 @@ export function ResetPassword() {
       title="Choose a new password"
       subtitle="Pick something you haven’t used here before. You’ll be signed out everywhere else."
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} aria-busy={busy}>
         <PasswordField
           label="New password"
           name="password"
@@ -535,7 +558,7 @@ export function ResetPassword() {
             </Link>
           </p>
         )}
-        <button className="primary full" disabled={busy}>
+        <button className="primary full" type="submit" disabled={busy}>
           {busy ? "Please wait…" : "Update password"} <ArrowUpRight size={18} />
         </button>
       </form>
