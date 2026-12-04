@@ -12,7 +12,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-/** Reuses all 11 real workflow tests against migrated PostgreSQL with a restricted login. */
+/** Reuses the standard workflow tests against migrated PostgreSQL with a restricted login. */
 @Testcontainers
 @ActiveProfiles("supabase")
 @AutoConfigureMockMvc
@@ -39,7 +39,7 @@ class PostgreSqlWorkflowTest extends WorkflowIntegrationTest {
     r.add("SUPABASE_MIGRATION_PASSWORD", () -> "migration-test-only");
     r.add("JWT_SECRET", () -> "integration-test-secret-32-characters-minimum");
     r.add("TEACHER_INVITE_CODE", () -> "TEST-TEACHER");
-    r.add("FRONTEND_ORIGIN", () -> "http://localhost:5173");
+    r.add("FRONTEND_ORIGIN", () -> TEST_ORIGIN);
     r.add("spring.datasource.url", postgres::getJdbcUrl);
     r.add("spring.flyway.url", postgres::getJdbcUrl);
   }

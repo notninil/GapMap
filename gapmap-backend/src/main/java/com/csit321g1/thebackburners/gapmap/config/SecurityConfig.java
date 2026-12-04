@@ -128,6 +128,7 @@ public class SecurityConfig {
         o ->
             o.bearerTokenResolver(
                     q -> {
+                  if (isPublicAuthenticationRequest(q)) return null;
                       if (q.getCookies() != null)
                         for (var c : q.getCookies())
                           if (c.getName().equals("gapmap_session")) return c.getValue();
@@ -149,6 +150,20 @@ public class SecurityConfig {
                   s.getWriter().write("{\"message\":\"Access denied\"}");
                 }));
     return h.build();
+  }
+
+  private static boolean isPublicAuthenticationRequest(HttpServletRequest request) {
+    String path = request.getRequestURI().substring(request.getContextPath().length());
+    return ("POST".equals(request.getMethod())
+            && Set.of(
+                    "/api/auth/login",
+                    "/api/auth/register",
+                    "/api/auth/demo",
+                    "/api/auth/forgot-password",
+                    "/api/auth/reset-password",
+                    "/api/auth/logout")
+                .contains(path))
+        || ("GET".equals(request.getMethod()) && "/api/health".equals(path));
   }
 
   @Bean

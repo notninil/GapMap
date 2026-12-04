@@ -4,18 +4,31 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-import com.csit321g1.thebackburners.gapmap.dto.Dtos.ForgotPassword;
+import static org.mockito.Mockito.*;
+
 import com.csit321g1.thebackburners.gapmap.entity.*;
 import com.csit321g1.thebackburners.gapmap.repository.*;
 import com.csit321g1.thebackburners.gapmap.service.AuthService;
+import com.csit321g1.thebackburners.gapmap.service.PasswordResetMail;
 import com.fasterxml.jackson.databind.*;
 
 import jakarta.servlet.http.Cookie;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.*;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest(
@@ -25,6 +38,8 @@ import org.springframework.test.web.servlet.MockMvc;
       "spring.datasource.password=",
       "spring.jpa.hibernate.ddl-auto=create-drop",
       "app.jwt-secret=integration-test-secret-32-characters-minimum",
+      "app.frontend-origin=" + WorkflowIntegrationTest.TEST_ORIGIN,
+      "app.reset-links-in-log=true",
       "app.teacher-code=TEST-TEACHER",
       "app.seed=true",
       "app.seed-password=GapMap123!"
@@ -36,7 +51,13 @@ class WorkflowIntegrationTest {
   @Autowired AttemptRepository attempts;
   @Autowired UserRepository users;
   @Autowired AuthService authService;
-  final String origin = "http://localhost:5173";
+  @Autowired JdbcTemplate jdbc;
+  @Autowired PasswordResetTokenRepository resets;
+  @MockitoBean PasswordResetMail resetMail;
+  @Autowired org.springframework.security.oauth2.jwt.JwtEncoder jwtEncoder;
+  @Autowired org.springframework.security.crypto.password.PasswordEncoder passwords;
+  static final String TEST_ORIGIN = "https://gapmap.example.test";
+  final String origin = TEST_ORIGIN;
 
   Cookie login(String email) throws Exception {
     var r =
@@ -77,6 +98,347 @@ class WorkflowIntegrationTest {
         .andExpect(status().isForbidden());
     mvc.perform(post("/api/auth/logout").cookie(s).header("Origin", "https://evil.example"))
         .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void invalidAndExpiredCookiesDoNotBlockPublicAuthenticationEndpoints() throws Exception {
+    Cookie invalid = new Cookie("gapmap_session", "tampered-token");
+    var past = java.time.Instant.now().minusSeconds(3600);
+    String expiredToken =
+        jwtEncoder
+            .encode(
+                org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+                    org.springframework.security.oauth2.jwt.JwsHeader.with(
+                            org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256)
+                        .build(),
+                    org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+                        .subject("1")
+                        .issuedAt(past.minusSeconds(3600))
+                        .expiresAt(past)
+                        .claim("role", "STUDENT")
+                        .claim("tv", 0)
+                        .build()))
+            .getTokenValue();
+    Cookie expired = new Cookie("gapmap_session", expiredToken);
+
+    mvc.perform(get("/api/auth/me").cookie(invalid)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/auth/me").cookie(expired)).andExpect(status().isUnauthorized());
+    mvc.perform(
+            post("/api/auth/login")
+                .cookie(
+                    invalid,
+                    new Cookie(
+                        "gapmap_session",
+                        authService.token(users.findByEmail("student1@gapmap.test").orElseThrow())))
+                .header("Origin", origin)
+                .contentType("application/json")
+                .content(
+                    json.writeValueAsString(
+                        Map.of("email", "student1@gapmap.test", "password", "GapMap123!"))))
+        .andExpect(status().isOk())
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Path=/api")))
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("HttpOnly")))
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("SameSite=Strict")))
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Max-Age=28800")));
+    mvc.perform(
+            post("/api/auth/login")
+                .cookie(expired)
+                .header("Origin", origin)
+                .contentType("application/json")
+                .content(
+                    json.writeValueAsString(
+                        Map.of("email", "student1@gapmap.test", "password", "GapMap123!"))))
+        .andExpect(status().isOk());
+    mvc.perform(post("/api/auth/logout").cookie(expired).header("Origin", origin))
+        .andExpect(status().isNoContent())
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Max-Age=0")))
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Path=/api")))
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("HttpOnly")))
+        .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("SameSite=Strict")));
+    mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  void registrationAndLoginValidateCredentialsAndHashPasswords() throws Exception {
+    mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+    send("/api/auth/register", Map.<String, Object>of(), 400);
+    send(
+        "/api/auth/register",
+        Map.of(
+            "name", "Invalid",
+            "email", "invalid-email",
+            "password", "ValidPassword123",
+            "role", "STUDENT"),
+        400);
+    send(
+        "/api/auth/register",
+        Map.of(
+            "name", "Invalid",
+            "email", "invalid-role-" + UUID.randomUUID() + "@test.com",
+            "password", "ValidPassword123",
+            "role", "ADMIN"),
+        400);
+    send(
+        "/api/auth/register",
+        Map.of(
+            "name", "Invalid",
+            "email", "short-password-" + UUID.randomUUID() + "@test.com",
+            "password", "short",
+            "role", "STUDENT"),
+        400);
+
+    String email = "auth-" + UUID.randomUUID() + "@test.com";
+    mvc.perform(
+            post("/api/auth/register")
+                .header("Origin", origin)
+                .contentType("application/json")
+                .content(
+                    json.writeValueAsString(
+                        Map.of(
+                            "name", "Auth Test",
+                            "email", email,
+                            "password", "ValidPassword123",
+                            "role", "STUDENT"))))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.email").value(email));
+    var stored = users.findByEmail(email).orElseThrow();
+    assertNotEquals("ValidPassword123", stored.passwordHash);
+    assertTrue(passwords.matches("ValidPassword123", stored.passwordHash));
+
+    send("/api/auth/login", Map.<String, Object>of(), 400);
+    send("/api/auth/login", Map.of("email", email), 400);
+    send(
+        "/api/auth/login",
+        Map.of("email", email, "password", "IncorrectPassword123"),
+        401);
+    send(
+        "/api/auth/login",
+        Map.of(
+            "email", "missing-" + UUID.randomUUID() + "@test.com",
+            "password", "ValidPassword123"),
+        401);
+  }
+
+  @Test
+  void dashboardTeacherCannotDistinguishUnenrolledAccountsByReportStatus() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var outsider = registerSubmissionUser(Role.STUDENT);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    long outsiderId = getJson("/api/auth/me", outsider).get("id").asLong();
+    long teacherId = getJson("/api/auth/me", otherTeacher).get("id").asLong();
+    String path = "/api/students/";
+    var denied = assessmentRequest(get(path + outsiderId + "/report"), teacher, null, 403);
+    var nonStudent = assessmentRequest(get(path + teacherId + "/report"), teacher, null, 403);
+    var missing = assessmentRequest(get(path + Long.MAX_VALUE + "/report"), teacher, null, 403);
+    assertEquals(denied, nonStudent);
+    assertEquals(denied, missing);
+  }
+
+  @Test
+  void dashboardMetricsMatchDedicatedMultiClassFixtures() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    var unassessed = registerSubmissionUser(Role.STUDENT);
+    var foreignStudent = registerSubmissionUser(Role.STUDENT);
+    long primary = masteryClassroom(teacher, student, peer);
+    long secondary = masteryClassroom(teacher, student, unassessed);
+    long foreignClass = masteryClassroom(otherTeacher, student, foreignStudent);
+    long a = assessmentTopic(teacher), b = assessmentTopic(teacher), c = assessmentTopic(teacher);
+    long foreignTopic = assessmentTopic(otherTeacher);
+    mh4Material(teacher, b, "Developing resource");
+    mh4Material(teacher, c, "Practice resource");
+    mh4Material(otherTeacher, foreignTopic, "Other teacher's resource");
+
+    var quiz = masteryQuiz(teacher, primary, List.of(a, a, b, b, c, c));
+    long id = quiz.get("id").asLong();
+    long draft = mh4MiniQuiz(teacher, secondary, a, false).get("id").asLong();
+    long published = mh4MiniQuiz(teacher, secondary, b, true).get("id").asLong();
+    var foreignQuiz = masteryQuiz(otherTeacher, foreignClass, List.of(foreignTopic));
+    long foreignId = foreignQuiz.get("id").asLong();
+    var studentIdentity = getJson("/api/auth/me", student);
+    long studentId = studentIdentity.get("id").asLong();
+    long peerId = getJson("/api/auth/me", peer).get("id").asLong();
+    long unassessedId = getJson("/api/auth/me", unassessed).get("id").asLong();
+    long foreignStudentId = getJson("/api/auth/me", foreignStudent).get("id").asLong();
+    assertEquals("TEACHER", getJson("/api/auth/me", teacher).get("role").asText());
+    var ownClasses = getJson("/api/classes", teacher);
+    assertEquals(Set.of(primary, secondary), dashboardIds(ownClasses, "id"));
+    assertEquals(List.of(2, 2), java.util.stream.StreamSupport.stream(ownClasses.spliterator(), false)
+        .map(row -> row.get("students").size()).toList());
+    var studentClasses = getJson("/api/classes", student);
+    assertEquals(Set.of(primary, secondary, foreignClass), dashboardIds(studentClasses, "id"));
+    studentClasses.forEach(row -> {
+      assertTrue(row.get("joinCode").isNull());
+      assertTrue(row.get("students").isEmpty());
+    });
+    assertEquals(Set.of(id, published, foreignId), dashboardIds(getJson("/api/assessments", student), "id"));
+    assertEquals(Set.of(id, draft, published), dashboardIds(getJson("/api/assessments", teacher), "id"));
+
+    var first = submitMastery(student, quiz, i -> i == 2 || i >= 4, true);
+    var peerAttempt = submitMastery(peer, quiz, i -> i >= 2, false);
+    var foreign = submitMastery(student, foreignQuiz, i -> false, true);
+    var before = getJson("/api/dashboards/teacher", teacher);
+    assertDashboardTopic(before, a, 0, 2, 2, 1);
+    assertDashboardTopic(before, b, 75, 2, 0, 1);
+    assertDashboardTopic(before, c, 100, 2, 0, 0);
+    // Retake choices score 2/2 in A, 1/2 in B and 0/2 in C. Retry the identical key.
+    var retakeAnswers = new ArrayList<Map<String, Object>>();
+    for (int i = 0; i < 6; i++) {
+      var q = quiz.get("questions").get(i);
+      retakeAnswers.add(Map.of("questionId", q.get("id").asLong(),
+          "optionId", q.get("options").get(i < 3 ? 0 : 1).get("id").asLong(),
+          "confidence", "VERY_SURE"));
+    }
+    var payload = Map.of("assessmentId", id, "submissionKey", UUID.randomUUID().toString(),
+        "answers", retakeAnswers);
+    var retake = assessmentRequest(post("/api/attempts"), student, payload, 200);
+    assertEquals(retake.get("id"), assessmentRequest(post("/api/attempts"), student, payload, 200).get("id"));
+    assertEquals(3, jdbc.queryForObject("select count(*) from attempts where student_id = ?", Integer.class,
+        studentId));
+
+    String studentPath = "/api/dashboards/student";
+    String teacherPath = "/api/dashboards/teacher";
+    var dashboard = getJson(studentPath, student);
+    assertEquals(studentIdentity, dashboard.get("student"));
+    assertEquals(dashboard, getJson("/api/progress", student));
+    var history = dashboard.get("attempts");
+    assertEquals(List.of(first.get("id"), foreign.get("id"), retake.get("id")),
+        java.util.stream.StreamSupport.stream(history.spliterator(), false).map(row -> row.get("id")).toList());
+    assertEquals(50.0, history.get(2).get("totalScore").asDouble());
+    assertEquals(0.0, history.get(1).get("totalScore").asDouble());
+    assertEquals(50.0, history.get(0).get("totalScore").asDouble());
+    assertEquals(4, dashboard.get("mastery").size());
+    assertDashboardMastery(dashboard, a, 100, "STRONG");
+    assertDashboardMastery(dashboard, b, 50, "DEVELOPING");
+    assertDashboardMastery(dashboard, c, 0, "NEEDS_PRACTICE");
+    assertDashboardMastery(dashboard, foreignTopic, 0, "NEEDS_PRACTICE");
+    assertEquals(Set.of(b, c, foreignTopic), dashboardIds(dashboard.get("gaps"), "topicId"));
+    assertEquals(6, dashboard.get("gaps").size());
+    assertEquals(6, dashboard.get("recommendations").size());
+    var rec = dashboard.get("recommendations").get(0);
+    String recPath = "/api/recommendations/" + rec.get("id").asLong();
+    assessmentRequest(patch(recPath), peer, Map.of("done", true), 403);
+    assessmentRequest(patch(recPath), student, Map.of("done", true), 200);
+    var completed = getJson(studentPath, student);
+    assertEquals(1L, java.util.stream.StreamSupport.stream(completed.get("recommendations").spliterator(), false)
+        .filter(row -> "DONE".equals(row.get("status").asText())).count());
+    assertEquals(6, completed.get("recommendations").size());
+
+    var teacherView = getJson(teacherPath, teacher);
+    assertEquals(Set.of(studentId, peerId, unassessedId), dashboardIds(teacherView.get("students"), "student/id"));
+    assertEquals(3, teacherView.get("students").size());
+    assertEquals(3, teacherView.get("assessmentCount").asInt());
+    assertEquals(3, teacherView.get("topics").size());
+    assertDashboardTopic(teacherView, a, 50, 2, 1, 0);
+    assertDashboardTopic(teacherView, b, 75, 2, 0, 1);
+    assertDashboardTopic(teacherView, c, 50, 2, 1, 1);
+    assertEquals(75.0, teacherView.at("/topics/2/average").asDouble());
+    var otherView = getJson(teacherPath, otherTeacher);
+    assertEquals(Set.of(studentId, foreignStudentId), dashboardIds(otherView.get("students"), "student/id"));
+    assertEquals(1, otherView.get("assessmentCount").asInt());
+    assertDashboardTopic(otherView, foreignTopic, 0, 1, 1, 1);
+
+    String reportPath = "/api/students/" + studentId + "/report";
+    var report = getJson(reportPath, teacher);
+    assertEquals(studentIdentity, report.get("student"));
+    assertEquals(Set.of(first.get("id").asLong(), retake.get("id").asLong()),
+        dashboardIds(report.get("attempts"), "id"));
+    assertEquals(Set.of(a, b, c), dashboardIds(report.get("mastery"), "topicId"));
+    assertEquals(Set.of(b, c), dashboardIds(report.get("gaps"), "topicId"));
+    assertEquals(4, report.get("recommendations").size());
+    assertEquals(Set.of(b, c), dashboardIds(report.get("recommendations"), "topicId"));
+    assertEquals(report, dashboardStudentReport(teacherView, studentId));
+    var otherReport = getJson(reportPath, otherTeacher);
+    assertEquals(Set.of(foreign.get("id").asLong()), dashboardIds(otherReport.get("attempts"), "id"));
+    assertEquals(Set.of(foreignTopic), dashboardIds(otherReport.get("mastery"), "topicId"));
+    assertEquals(Set.of(foreignTopic), dashboardIds(otherReport.get("gaps"), "topicId"));
+    assertEquals(Set.of(foreignTopic), dashboardIds(otherReport.get("recommendations"), "topicId"));
+    assertEquals(1, getJson("/api/students/" + peerId + "/report", teacher).get("attempts").size());
+    assertEquals(0, getJson("/api/students/" + unassessedId + "/report", teacher).get("mastery").size());
+    assertEquals(peerAttempt.get("answers"), getJson("/api/results/" + peerAttempt.get("id").asLong(),
+        teacher).get("answers"));
+    for (String path : List.of(studentPath, teacherPath, reportPath, "/api/classes")) {
+      assessmentRequest(get(path), null, null, 401);
+    }
+    assessmentRequest(get(teacherPath), student, null, 403);
+    assessmentRequest(get(studentPath), teacher, null, 403);
+    assessmentRequest(get("/api/progress"), teacher, null, 403);
+    assessmentRequest(get(reportPath), peer, null, 403);
+    assessmentRequest(get("/api/students/" + foreignStudentId + "/report"), teacher, null, 403);
+    assessmentRequest(get("/api/assessments/" + foreignId), teacher, null, 403);
+    assessmentRequest(get("/api/results/" + first.get("id").asLong()), otherTeacher, null, 403);
+    for (var data : List.of(completed, teacherView, report, otherReport)) assertDashboardPrivateFields(data);
+
+    assessmentRequest(delete("/api/assessments/" + id), teacher, null, 200);
+    assertEquals(Set.of(published, foreignId), dashboardIds(getJson("/api/assessments", student), "id"));
+    var after = getJson(teacherPath, teacher);
+    assertEquals(2, after.get("assessmentCount").asInt());
+    assertEquals(teacherView.get("topics"), after.get("topics"));
+    assertEquals(Set.of(studentId, peerId, unassessedId), dashboardIds(after.get("students"), "student/id"));
+    for (long enrolledId : List.of(studentId, peerId, unassessedId)) {
+      assertEquals(dashboardStudentReport(teacherView, enrolledId),
+          dashboardStudentReport(after, enrolledId));
+    }
+    assertEquals(completed, getJson(studentPath, student));
+    assertEquals(report, getJson(reportPath, teacher));
+  }
+
+  @Test
+  void dashboardEmptyAccountsHaveValidPayloads() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var emptyStudent = getJson("/api/dashboards/student", student);
+    assertEquals(getJson("/api/auth/me", student), emptyStudent.get("student"));
+    for (String field : List.of("attempts", "mastery", "gaps", "recommendations")) {
+      assertTrue(emptyStudent.get(field).isArray() && emptyStudent.get(field).isEmpty());
+    }
+    assertTrue(getJson("/api/classes", student).isEmpty());
+    assertTrue(getJson("/api/assessments", student).isEmpty());
+    var emptyTeacher = getJson("/api/dashboards/teacher", teacher);
+    assertTrue(emptyTeacher.get("students").isEmpty());
+    assertTrue(emptyTeacher.get("topics").isEmpty());
+    assertEquals(0, emptyTeacher.get("assessmentCount").asInt());
+    assertTrue(getJson("/api/classes", teacher).isEmpty());
+  }
+
+  private static Set<Long> dashboardIds(JsonNode rows, String pointer) {
+    var ids = new HashSet<Long>();
+    rows.forEach(row -> ids.add(row.at("/" + pointer).asLong()));
+    return ids;
+  }
+
+  private static JsonNode dashboardStudentReport(JsonNode dashboard, long studentId) {
+    for (var report : dashboard.get("students")) {
+      if (report.at("/student/id").asLong() == studentId) return report;
+    }
+    fail("Missing dashboard report for student " + studentId);
+    return null;
+  }
+
+  private static void assertDashboardMastery(
+      JsonNode dashboard, long topicId, double score, String level) {
+    var topic = masteryTopic(dashboard.get("mastery"), topicId);
+    assertEquals(score, topic.get("scorePercent").asDouble());
+    assertEquals(level, topic.get("masteryLevel").asText());
+  }
+
+  private static void assertDashboardTopic(
+      JsonNode dashboard, long topicId, double average, int assessed, int needsSupport,
+      int misconceptions) {
+    var topic = masteryTopic(dashboard.get("topics"), topicId);
+    assertEquals(average, topic.get("average").asDouble());
+    assertEquals(assessed, topic.get("assessed").asInt());
+    assertEquals(needsSupport, topic.get("needsSupport").asInt());
+    assertEquals(misconceptions, topic.get("misconceptions").asInt());
+  }
+
+  private static void assertDashboardPrivateFields(JsonNode node) {
+    for (String field : List.of("password", "passwordHash", "jwt", "token", "tokenVersion",
+        "resetToken", "demoResetLink", "submissionKey", "payloadHash", "joinCode")) {
+      assertNull(node.findValue(field), "Unexpected private field: " + field);
+    }
   }
 
   @Test
@@ -147,6 +509,420 @@ class WorkflowIntegrationTest {
     mvc.perform(
             get("/api/results/" + result.get("id").asLong()).cookie(login("student4@gapmap.test")))
         .andExpect(status().isForbidden());
+  }
+
+  @Test
+  void submissionRejectsNullAnswerEntries() throws Exception {
+    var quiz = submissionFixture();
+    var payload = quiz.payload(3);
+    var answers = new ArrayList<>(quiz.answers(3));
+    answers.set(1, null);
+    payload.put("answers", answers);
+    assertRejectedSubmission(quiz.student(), payload, 400);
+  }
+
+  @Test
+  void submissionRejectsNumericConfidenceRatings() throws Exception {
+    var quiz = submissionFixture();
+    for (Object invalid : List.of(0, "0")) {
+      var payload = quiz.payload(3);
+      var answers = quiz.answers(3);
+      answers.get(0).put("confidence", invalid);
+      payload.put("answers", answers);
+      assertRejectedSubmission(quiz.student(), payload, 400);
+    }
+  }
+
+  @Test
+  void submissionRecordsAllCorrectAllIncorrectAndMixedAnswers() throws Exception {
+    var fixture = submissionFixture();
+    long studentId = getJson("/api/auth/me", fixture.student()).get("id").asLong();
+    for (int correct : List.of(3, 0, 1)) {
+      var payload = fixture.payload(correct);
+      var expectedAnswers = fixture.answers(correct);
+      var submittedAnswers = fixture.answers(correct);
+      // The request cannot decide the score or mark an answer as correct.
+      payload.put("totalScore", -10);
+      for (int i = 0; i < submittedAnswers.size(); i++) {
+        submittedAnswers.get(i).put("correct", i >= correct);
+      }
+      payload.put("answers", submittedAnswers);
+
+      Instant before = Instant.now();
+      var result = assessmentRequest(post("/api/attempts"), fixture.student(), payload, 200);
+      Instant after = Instant.now();
+      long id = result.get("id").asLong();
+      double expectedScore = 100.0 * correct / 3;
+      var saved = getJson("/api/results/" + id, fixture.student());
+      assertEquals(saved, getJson("/api/attempts/" + id, fixture.student()));
+      assertEquals(expectedScore, result.get("totalScore").asDouble(), 0.000001);
+      assertEquals(result.get("answers"), saved.get("answers"));
+      assertEquals(result.get("totalScore"), saved.get("totalScore"));
+      assertEquals(3, saved.get("answers").size());
+      var attempt = jdbc.queryForMap(
+          "select assessment_id, student_id, submitted_at, total_score from attempts where id = ?", id);
+      assertEquals(fixture.id(), ((Number) attempt.get("assessment_id")).longValue());
+      assertEquals(studentId, ((Number) attempt.get("student_id")).longValue());
+      assertEquals(expectedScore, ((Number) attempt.get("total_score")).doubleValue(), 0.000001);
+      Instant storedAt = jdbcInstant(attempt.get("submitted_at"));
+      assertFalse(storedAt.isBefore(before.minusMillis(1)));
+      assertFalse(storedAt.isAfter(after.plusMillis(1)));
+      assertEquals(storedAt, Instant.parse(saved.get("submittedAt").asText()));
+      var responses = jdbc.queryForList(
+          "select question_id, selected_option_id, correct, confidence_level from responses "
+              + "where attempt_id = ? order by question_id", id);
+      assertEquals(3, responses.size());
+      for (int i = 0; i < responses.size(); i++) {
+        var row = responses.get(i);
+        var expected = expectedAnswers.get(i);
+        var answer = saved.get("answers").get(i);
+        assertEquals(expected.get("questionId"), row.get("question_id"));
+        assertEquals(expected.get("optionId"), row.get("selected_option_id"));
+        assertEquals(i < correct, row.get("correct"));
+        assertEquals(expected.get("confidence"), row.get("confidence_level"));
+        assertEquals(((Number) expected.get("questionId")).longValue(), answer.get("questionId").asLong());
+        assertEquals(expected.get("confidence"), answer.get("confidence").asText());
+        assertEquals(i < correct, answer.get("correct").asBoolean());
+        assertEquals(i < correct ? "First" : "Second", answer.get("selected").asText());
+        assertEquals("First", answer.get("correctAnswer").asText());
+      }
+    }
+  }
+
+  @Test
+  void submissionRejectsInvalidAnswersWithoutWritingPartialRecords() throws Exception {
+    var fixture = submissionFixture();
+    for (String field : List.of("submissionKey", "assessmentId", "answers")) {
+      var payload = fixture.payload(3);
+      payload.remove(field);
+      assertRejectedSubmission(fixture.student(), payload, 400);
+    }
+    var payload = fixture.payload(3);
+    payload.put("answers", List.of());
+    assertRejectedSubmission(fixture.student(), payload, 400);
+    var answers = fixture.answers(3);
+    payload.put("answers", answers.subList(0, 2));
+    assertRejectedSubmission(fixture.student(), payload, 400);
+    answers.set(2, answers.get(0));
+    payload.put("answers", answers);
+    assertRejectedSubmission(fixture.student(), payload, 400);
+
+    var other = submissionFixture();
+    payload.put("answers", other.answers(3));
+    assertRejectedSubmission(fixture.student(), payload, 400);
+    for (String field : List.of("questionId", "optionId", "confidence")) {
+      answers = fixture.answers(3);
+      answers.get(2).remove(field);
+      payload.put("answers", answers);
+      assertRejectedSubmission(fixture.student(), payload, 400);
+    }
+    for (String field : List.of("questionId", "optionId")) {
+      answers = fixture.answers(3);
+      answers.get(2).put(field, Long.MAX_VALUE);
+      payload.put("answers", answers);
+      assertRejectedSubmission(fixture.student(), payload, 400);
+    }
+    answers = fixture.answers(3);
+    answers.get(2).put("optionId", answers.get(0).get("optionId"));
+    payload.put("answers", answers);
+    assertRejectedSubmission(fixture.student(), payload, 400);
+    answers = fixture.answers(3);
+    answers.get(2).put("confidence", "UNKNOWN");
+    payload.put("answers", answers);
+    assertRejectedSubmission(fixture.student(), payload, 400);
+    payload = fixture.payload(3);
+    payload.put("assessmentId", Long.MAX_VALUE);
+    assertRejectedSubmission(fixture.student(), payload, 404);
+  }
+
+  @Test
+  void submissionRetriesRetakesAndResultOwnershipFollowTheExistingContract() throws Exception {
+    var fixture = submissionFixture();
+    var student = fixture.student();
+    var teacher = fixture.assessment().teacher();
+    var outsider = registerSubmissionUser(Role.STUDENT);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    var payload = fixture.payload(3);
+    assertRejectedSubmission(null, payload, 401);
+    assertRejectedSubmission(teacher, payload, 403);
+    assertRejectedSubmission(outsider, payload, 403);
+    String assessmentPath = "/api/assessments/" + fixture.id();
+    assessmentRequest(get(assessmentPath), outsider, null, 403);
+    var studentQuiz = getJson(assessmentPath, student);
+    assertEquals(3, studentQuiz.get("questions").size());
+    studentQuiz.get("questions").forEach(question -> {
+      assertTrue(question.get("explanation").isNull());
+      question.get("options").forEach(option -> {
+        assertFalse(option.get("text").asText().isBlank());
+        assertTrue(option.get("correct").isNull());
+      });
+    });
+
+    var draft = assessmentRequest(post("/api/assessments"), teacher, fixture.assessment().payload(), 200);
+    assertRejectedSubmission(student, new SubmissionFixture(fixture.assessment(), student, draft).payload(1), 400);
+
+    long attemptsBefore = attempts.count();
+    Long responsesBefore = jdbc.queryForObject("select count(*) from responses", Long.class);
+    var first = assessmentRequest(post("/api/attempts"), student, payload, 200);
+    long id = first.get("id").asLong();
+    assertEquals(id, assessmentRequest(post("/api/attempts"), student, payload, 200).get("id").asLong());
+    var reordered = fixture.answers(3);
+    Collections.reverse(reordered);
+    payload.put("answers", reordered);
+    assertEquals(id, assessmentRequest(post("/api/attempts"), student, payload, 200).get("id").asLong());
+    assertEquals(attemptsBefore + 1, attempts.count());
+    assertEquals(responsesBefore + 3, jdbc.queryForObject("select count(*) from responses", Long.class));
+    payload.put("answers", fixture.answers(0));
+    assertRejectedSubmission(student, payload, 400);
+    var retake = assessmentRequest(post("/api/attempts"), student, fixture.payload(3), 200);
+    assertNotEquals(id, retake.get("id").asLong());
+    assertEquals(attemptsBefore + 2, attempts.count());
+    assertEquals(responsesBefore + 6, jdbc.queryForObject("select count(*) from responses", Long.class));
+
+    String resultPath = "/api/results/" + id;
+    var persisted = getJson(resultPath, student);
+    assertEquals(persisted, getJson(resultPath, teacher));
+    assessmentRequest(post("/api/classes/join"), outsider,
+        Map.of("code", fixture.assessment().classroom().get("joinCode").asText()), 200);
+    assessmentRequest(get(resultPath), outsider, null, 403);
+    assessmentRequest(get("/api/attempts/" + id), otherTeacher, null, 403);
+    assessmentRequest(get(resultPath), null, null, 401);
+    assessmentRequest(delete(assessmentPath), teacher, null, 200);
+    assessmentRequest(get(assessmentPath), student, null, 400);
+    assertRejectedSubmission(student, fixture.payload(3), 400);
+    assertEquals(persisted, getJson(resultPath, student));
+    payload.put("answers", fixture.answers(3));
+    assertEquals(id, assessmentRequest(post("/api/attempts"), student, payload, 200).get("id").asLong());
+    assertEquals(attemptsBefore + 2, attempts.count());
+    assertEquals(responsesBefore + 6, jdbc.queryForObject("select count(*) from responses", Long.class));
+  }
+
+  private record SubmissionFixture(AssessmentFixture assessment, Cookie student, JsonNode quiz) {
+    long id() {
+      return quiz.get("id").asLong();
+    }
+
+    List<Map<String, Object>> answers(int correctCount) {
+      var answers = new ArrayList<Map<String, Object>>();
+      for (int i = 0; i < quiz.get("questions").size(); i++) {
+        var question = quiz.at("/questions/" + i);
+        int option = i < correctCount ? 0 : 1;
+        answers.add(new HashMap<>(Map.of(
+            "questionId", question.get("id").asLong(),
+            "optionId", question.at("/options/" + option + "/id").asLong(),
+            "confidence", ConfidenceLevel.values()[i].name())));
+      }
+      return answers;
+    }
+
+    Map<String, Object> payload(int correctCount) {
+      return new HashMap<>(Map.of("assessmentId", id(),
+          "submissionKey", UUID.randomUUID().toString(), "answers", answers(correctCount)));
+    }
+  }
+
+  private SubmissionFixture submissionFixture() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var classroom = assessmentRequest(post("/api/classes"), teacher, Map.of("name", "MH2 class"), 200);
+    var fixture = new AssessmentFixture(teacher, classroom, assessmentTopic(teacher));
+    var student = registerSubmissionUser(Role.STUDENT);
+    assessmentRequest(post("/api/classes/join"), student,
+        Map.of("code", fixture.classroom().get("joinCode").asText()), 200);
+    var payload = fixture.payload();
+    payload.put("published", true);
+    payload.put("miniQuiz", false);
+    payload.remove("topicId");
+    long anotherTopic = assessmentTopic(fixture.teacher());
+    payload.put("questions", List.of(
+        assessmentQuestion(fixture.topicId(), "EASY"),
+        assessmentQuestion(anotherTopic, "MEDIUM"),
+        assessmentQuestion(anotherTopic, "HARD")));
+    var quiz = assessmentRequest(post("/api/assessments"), fixture.teacher(), payload, 200);
+    return new SubmissionFixture(fixture, student, quiz);
+  }
+
+  private Cookie registerSubmissionUser(Role role) throws Exception {
+    var registration = new HashMap<>(Map.of(
+        "name", "MH2 " + role, "email", UUID.randomUUID() + "@test.com",
+        "password", "GapMap123!", "role", role.name()));
+    if (role == Role.TEACHER) registration.put("teacherCode", "TEST-TEACHER");
+    return cookieOf(mvc.perform(post("/api/auth/register").header("Origin", origin)
+            .contentType("application/json").content(json.writeValueAsString(registration)))
+        .andExpect(status().isOk()).andReturn());
+  }
+
+  private void assertRejectedSubmission(Cookie caller, Object payload, int status) throws Exception {
+    long attemptCount = attempts.count();
+    Long responseCount = jdbc.queryForObject("select count(*) from responses", Long.class);
+    assessmentRequest(post("/api/attempts"), caller, payload, status);
+    assertEquals(attemptCount, attempts.count());
+    assertEquals(responseCount, jdbc.queryForObject("select count(*) from responses", Long.class));
+  }
+
+  @Test
+  void masteryThresholdsMatchIndependentlyCalculatedBoundaryScores() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long classroom = masteryClassroom(teacher, student);
+    long topic = assessmentTopic(teacher);
+    var quizzes = new HashMap<Integer, JsonNode>();
+    for (int count : List.of(96, 99, 100)) {
+      quizzes.put(count, masteryQuiz(teacher, classroom, Collections.nCopies(count, topic)));
+    }
+    // Closest representable scores on either side of each threshold with at most 100 questions.
+    for (var expected : List.of(
+        new MasteryCase(99, 49, 49.494949494949, "NEEDS_PRACTICE"),
+        new MasteryCase(100, 50, 50.0, "DEVELOPING"),
+        new MasteryCase(99, 50, 50.505050505051, "DEVELOPING"),
+        new MasteryCase(99, 79, 79.797979797980, "DEVELOPING"),
+        new MasteryCase(100, 80, 80.0, "STRONG"),
+        new MasteryCase(96, 77, 80.208333333333, "STRONG"))) {
+      var quiz = quizzes.get(expected.total());
+      var result = submitMastery(student, quiz, i -> i < expected.correct(), false);
+      assertEquals(1, result.get("topics").size());
+      assertMastery(result, topic, expected);
+      assertEquals(expected.percent(), result.get("totalScore").asDouble(), 1e-9);
+    }
+  }
+
+  @Test
+  void masterySnapshotsAndLatestReportsStayScopedAcrossRetakesAndArchive() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var otherTeacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    long classroom = masteryClassroom(teacher, student, peer);
+    long foreignClassroom = masteryClassroom(otherTeacher, student);
+    long a = assessmentTopic(teacher), b = assessmentTopic(teacher), c = assessmentTopic(teacher);
+    long unused = assessmentTopic(teacher), foreignTopic = assessmentTopic(otherTeacher);
+    var quiz = masteryQuiz(teacher, classroom, List.of(a, b, b, c, c, c));
+    var foreignQuiz = masteryQuiz(otherTeacher, foreignClassroom, List.of(foreignTopic));
+    var first = submitMastery(student, quiz, i -> i == 0 || i == 3 || i == 4, false);
+    assertMastery(first, a, new MasteryCase(1, 1, 100, "STRONG"));
+    assertMastery(first, b, new MasteryCase(2, 0, 0, "NEEDS_PRACTICE"));
+    assertMastery(first, c, new MasteryCase(3, 2, 66.666666666667, "DEVELOPING"));
+    assertEquals(50, first.get("totalScore").asDouble());
+    assertEquals(3, first.get("topics").size());
+    assertTrue(masteryTopic(first.get("topics"), unused).isMissingNode());
+
+    var confidenceRetake = submitMastery(student, quiz, i -> i == 0 || i == 3 || i == 4, true);
+    assertEquals(first.get("topics"), confidenceRetake.get("topics"));
+    assertFalse(first.at("/answers/1/misconception").asBoolean());
+    assertTrue(confidenceRetake.at("/answers/1/misconception").asBoolean());
+    assertMastery(confidenceRetake, a, new MasteryCase(1, 1, 100, "STRONG"));
+    assertMastery(confidenceRetake, b, new MasteryCase(2, 0, 0, "NEEDS_PRACTICE"));
+    assertMastery(confidenceRetake, c, new MasteryCase(3, 2, 66.666666666667, "DEVELOPING"));
+
+    var updated = submitMastery(student, quiz, i -> i >= 1 && i <= 3, false);
+    assertMastery(updated, a, new MasteryCase(1, 0, 0, "NEEDS_PRACTICE"));
+    assertMastery(updated, b, new MasteryCase(2, 2, 100, "STRONG"));
+    assertMastery(updated, c, new MasteryCase(3, 1, 33.333333333333, "NEEDS_PRACTICE"));
+    assertEquals(50, updated.get("totalScore").asDouble());
+    var peerAttempt = submitMastery(peer, quiz, i -> true, false);
+    assertMastery(peerAttempt, a, new MasteryCase(1, 1, 100, "STRONG"));
+    assertMastery(peerAttempt, b, new MasteryCase(2, 2, 100, "STRONG"));
+    assertMastery(peerAttempt, c, new MasteryCase(3, 3, 100, "STRONG"));
+    var foreign = submitMastery(student, foreignQuiz, i -> true, false);
+    assertMastery(foreign, foreignTopic, new MasteryCase(1, 1, 100, "STRONG"));
+
+    String firstPath = "/api/results/" + first.get("id").asLong();
+    assertEquals(first.get("topics"), getJson(firstPath, student).get("topics"));
+    assertEquals(first.get("topics"), getJson(firstPath, teacher).get("topics"));
+    assessmentRequest(get(firstPath), peer, null, 403);
+    assessmentRequest(get(firstPath), otherTeacher, null, 403);
+    assessmentRequest(get(firstPath), null, null, 401);
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    String reportPath = "/api/students/" + studentId + "/report";
+    var teacherReport = getJson(reportPath, teacher);
+    assertEquals(3, teacherReport.get("attempts").size());
+    assertEquals(3, teacherReport.get("mastery").size());
+    assertEquals(0, masteryTopic(teacherReport.get("mastery"), a).get("scorePercent").asDouble());
+    assertTrue(masteryTopic(teacherReport.get("mastery"), foreignTopic).isMissingNode());
+    assertEquals(1, getJson(reportPath, otherTeacher).get("mastery").size());
+    assessmentRequest(get(reportPath), peer, null, 403);
+    var unenrolledTeacher = registerSubmissionUser(Role.TEACHER);
+    assessmentRequest(get(reportPath), unenrolledTeacher, null, 403);
+    var progress = getJson("/api/progress", student);
+    assertEquals(4, progress.get("attempts").size());
+    assertEquals(4, progress.get("mastery").size());
+    for (long topic : List.of(a, b, c)) {
+      assertEquals(masteryTopic(updated.get("topics"), topic), masteryTopic(progress.get("mastery"), topic));
+    }
+    assertEquals(100, masteryTopic(getJson("/api/progress", peer).get("mastery"), a)
+        .get("scorePercent").asDouble());
+    var classTopic = masteryTopic(getJson("/api/dashboards/teacher", teacher).get("topics"), a);
+    assertEquals(50, classTopic.get("average").asDouble());
+    assertEquals(2, classTopic.get("assessed").asInt());
+    assessmentRequest(delete("/api/assessments/" + quiz.get("id").asLong()), teacher, null, 200);
+    assertEquals(progress, getJson("/api/progress", student));
+    assertEquals(first.get("topics"), getJson(firstPath, student).get("topics"));
+  }
+
+  private record MasteryCase(int total, int correct, double percent, String level) {}
+
+  private long masteryClassroom(Cookie teacher, Cookie... students) throws Exception {
+    var classroom = assessmentRequest(post("/api/classes"), teacher, Map.of("name", "MH3 class"), 200);
+    for (var student : students) {
+      assessmentRequest(post("/api/classes/join"), student,
+          Map.of("code", classroom.get("joinCode").asText()), 200);
+    }
+    return classroom.get("id").asLong();
+  }
+
+  private JsonNode masteryQuiz(Cookie teacher, long classroom, List<Long> topics) throws Exception {
+    var questions = new ArrayList<Map<String, Object>>();
+    for (int i = 0; i < topics.size(); i++) {
+      questions.add(assessmentQuestion(topics.get(i), Difficulty.values()[i % 3].name()));
+    }
+    return assessmentRequest(post("/api/assessments"), teacher, Map.of(
+        "title", "MH3 scoring", "classRoomId", classroom, "published", true, "questions", questions), 200);
+  }
+
+  private JsonNode submitMastery(
+      Cookie student, JsonNode quiz, java.util.function.IntPredicate correct, boolean verySure)
+      throws Exception {
+    var answers = new ArrayList<Map<String, Object>>();
+    for (int i = 0; i < quiz.get("questions").size(); i++) {
+      var q = quiz.get("questions").get(i);
+      answers.add(Map.of(
+          "questionId", q.get("id").asLong(),
+          "optionId", q.get("options").get(correct.test(i) ? 0 : 1).get("id").asLong(),
+          "confidence", verySure ? "VERY_SURE" : i % 2 == 0 ? "FAIRLY_SURE" : "NOT_SURE",
+          "correct", !correct.test(i)));
+    }
+    var result = assessmentRequest(post("/api/attempts"), student, Map.of(
+        "assessmentId", quiz.get("id").asLong(), "submissionKey", UUID.randomUUID().toString(),
+        "answers", answers, "totalScore", -1, "topics", List.of()), 200);
+    long id = result.get("id").asLong();
+    assertEquals(result.get("topics"), getJson("/api/attempts/" + id, student).get("topics"));
+    return result;
+  }
+
+  private void assertMastery(JsonNode attempt, long topicId, MasteryCase expected) {
+    long id = attempt.get("id").asLong();
+    var topic = masteryTopic(attempt.get("topics"), topicId);
+    assertEquals(expected.percent(), topic.get("scorePercent").asDouble(), 1e-9);
+    assertEquals(expected.level(), topic.get("masteryLevel").asText());
+    var stored = jdbc.queryForMap(
+        "select score_percent, mastery_level from topic_results where attempt_id = ? and topic_id = ?",
+        id, topicId);
+    assertEquals(expected.percent(), ((Number) stored.get("score_percent")).doubleValue(), 1e-9);
+    assertEquals(expected.level(), stored.get("mastery_level"));
+    var counts = jdbc.queryForMap(
+        "select count(*) as total_count, sum(case when r.correct then 1 else 0 end) as correct_count, "
+            + "sum(case when r.correct then 0 else 1 end) as incorrect_count from responses r "
+            + "join questions q on q.id = r.question_id where r.attempt_id = ? and q.topic_id = ?",
+        id, topicId);
+    assertEquals(expected.total(), ((Number) counts.get("total_count")).intValue());
+    assertEquals(expected.correct(), ((Number) counts.get("correct_count")).intValue());
+    assertEquals(expected.total() - expected.correct(), ((Number) counts.get("incorrect_count")).intValue());
+  }
+
+  private static JsonNode masteryTopic(JsonNode topics, long topicId) {
+    for (var topic : topics) {
+      if (topic.get("topicId").asLong() == topicId) return topic;
+    }
+    return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
   }
 
   @Test
@@ -313,6 +1089,265 @@ class WorkflowIntegrationTest {
   }
 
   @Test
+  void assessmentRejectsNullQuestions() throws Exception {
+    var fixture = assessmentFixture();
+    var payload = fixture.payload();
+    payload.put("questions", Collections.singletonList(null));
+    int before = getJson("/api/assessments", fixture.teacher()).size();
+    assessmentRequest(post("/api/assessments"), fixture.teacher(), payload, 400);
+    assertEquals(before, getJson("/api/assessments", fixture.teacher()).size());
+  }
+
+  @Test
+  void assessmentRejectsNullOptions() throws Exception {
+    var fixture = assessmentFixture();
+    var payload = fixture.payload();
+    var question = assessmentQuestion(fixture.topicId(), "EASY");
+    question.put("options", Arrays.asList(Map.of("text", "Correct", "correct", true), null));
+    payload.put("questions", List.of(question));
+    assessmentRequest(post("/api/assessments"), fixture.teacher(), payload, 400);
+  }
+
+  @Test
+  void assessmentRejectsNumericDifficulty() throws Exception {
+    var fixture = assessmentFixture();
+    var payload = fixture.payload();
+    payload.put("questions", List.of(assessmentQuestion(fixture.topicId(), 0)));
+    assessmentRequest(post("/api/assessments"), fixture.teacher(), payload, 400);
+    payload.put("questions", List.of(assessmentQuestion(fixture.topicId(), "0")));
+    assessmentRequest(post("/api/assessments"), fixture.teacher(), payload, 400);
+  }
+
+  @Test
+  void assessmentDraftPublishUnpublishAndDeletePreserveExpectedVisibility() throws Exception {
+    var fixture = assessmentFixture();
+    var teacher = fixture.teacher();
+    var student = login("student1@gapmap.test");
+    var outsider = login("student2@gapmap.test");
+    assessmentRequest(post("/api/classes/join"), student,
+        Map.of("code", fixture.classroom().get("joinCode").asText()), 200);
+    var payload = fixture.payload();
+    var created = assessmentRequest(post("/api/assessments"), teacher, payload, 200);
+    long id = created.get("id").asLong();
+    String path = "/api/assessments/" + id;
+    assertEquals(created, getJson(path, teacher));
+    assertTrue(assessmentListed(teacher, id));
+    assertFalse(assessmentListed(student, id));
+    assessmentRequest(get(path), student, null, 400);
+    assessmentRequest(get(path + "/questions"), student, null, 400);
+
+    long newTopic = assessmentTopic(teacher);
+    var revisedQuestion = assessmentQuestion(newTopic, "HARD");
+    revisedQuestion.put("text", "Updated question");
+    payload.put("title", "Updated assessment");
+    payload.put("topicId", newTopic);
+    payload.put("questions", List.of(revisedQuestion));
+    payload.put("published", true);
+    var revised = assessmentRequest(put(path), teacher, payload, 200);
+    assertEquals(revised, getJson(path, teacher));
+    assertTrue(revised.get("published").asBoolean());
+    assertEquals(fixture.classroom().get("id"), revised.get("classRoomId"));
+    assertEquals(newTopic, revised.get("topicId").asLong());
+    assertEquals(1, revised.get("questionCount").asInt());
+    var question = revised.at("/questions/0");
+    assertEquals(newTopic, question.get("topicId").asLong());
+    assertFalse(question.get("topic").asText().isBlank());
+    assertEquals("HARD", question.get("difficulty").asText());
+    assertEquals("Updated question", question.get("text").asText());
+    assertEquals("The first option is correct.", question.get("explanation").asText());
+    assertEquals("First", question.at("/options/0/text").asText());
+    assertEquals("Second", question.at("/options/1/text").asText());
+    assertTrue(question.at("/options/0/correct").asBoolean());
+    assertFalse(question.at("/options/1/correct").asBoolean());
+    assertEquals(0, jdbc.queryForObject("select count(*) from questions where id = ?", Integer.class,
+        created.at("/questions/0/id").asLong()));
+    assertEquals(0, jdbc.queryForObject(
+        "select count(*) from question_options where id = ?", Integer.class,
+        created.at("/questions/0/options/0/id").asLong()));
+    assertTrue(assessmentListed(student, id));
+    assertFalse(assessmentListed(outsider, id));
+    assessmentRequest(get(path), outsider, null, 403);
+    assessmentRequest(get(path + "/questions"), outsider, null, 403);
+    var studentView = getJson(path, student);
+    assertEquals("Updated assessment", studentView.get("title").asText());
+    assertEquals(studentView.get("questions"), getJson(path + "/questions", student));
+    var studentQuestion = studentView.at("/questions/0");
+    assertEquals("First", studentQuestion.at("/options/0/text").asText());
+    assertTrue(studentQuestion.get("explanation").isNull());
+    studentQuestion.get("options").forEach(option -> assertTrue(option.get("correct").isNull()));
+
+    payload.put("published", false);
+    assessmentRequest(put(path), teacher, payload, 200);
+    assertFalse(assessmentListed(student, id));
+    assessmentRequest(get(path), student, null, 400);
+    assessmentRequest(delete(path), teacher, null, 200);
+    assertFalse(assessmentListed(teacher, id));
+    assessmentRequest(get(path), teacher, null, 404);
+  }
+
+  @Test
+  void assessmentValidationRejectsInvalidEditsWithoutPartialChanges() throws Exception {
+    var fixture = assessmentFixture();
+    var teacher = fixture.teacher();
+    var original = assessmentRequest(post("/api/assessments"), teacher, fixture.payload(), 200);
+    String path = "/api/assessments/" + original.get("id").asLong();
+    var payload = fixture.payload();
+    payload.put("published", true);
+    payload.put("title", " ");
+    assessmentRequest(put(path), teacher, payload, 400);
+    payload.remove("classRoomId");
+    payload.put("title", "Should never be saved");
+    assessmentRequest(put(path), teacher, payload, 400);
+    payload.put("classRoomId", fixture.classroom().get("id").asLong());
+    payload.put("questions", List.of());
+    assessmentRequest(put(path), teacher, payload, 400);
+    payload.put("questions", List.of(assessmentQuestion(fixture.topicId(), "EXPERT")));
+    assessmentRequest(put(path), teacher, payload, 400);
+    var missingDifficulty = assessmentQuestion(fixture.topicId(), "MEDIUM");
+    missingDifficulty.remove("difficulty");
+    payload.put("questions", List.of(missingDifficulty));
+    assessmentRequest(put(path), teacher, payload, 400);
+    var incomplete = assessmentQuestion(fixture.topicId(), "MEDIUM");
+    incomplete.remove("explanation");
+    payload.put("questions", List.of(incomplete));
+    assessmentRequest(put(path), teacher, payload, 400);
+    incomplete.put("explanation", "Explanation");
+    incomplete.put("options", List.of(Map.of("text", "Only option", "correct", true)));
+    assessmentRequest(put(path), teacher, payload, 400);
+    payload.remove("topicId");
+    payload.put("questions", List.of(assessmentQuestion(fixture.topicId(), "EASY")));
+    assessmentRequest(put(path), teacher, payload, 400);
+    payload.put("topicId", fixture.topicId());
+    payload.put("questions", List.of(assessmentQuestion(assessmentTopic(teacher), "MEDIUM")));
+    assessmentRequest(put(path), teacher, payload, 400);
+    payload.put("questions", List.of(assessmentQuestion(Long.MAX_VALUE, "EASY")));
+    assessmentRequest(put(path), teacher, payload, 404);
+    var invalid = assessmentQuestion(fixture.topicId(), "MEDIUM");
+    for (boolean correct : List.of(false, true)) {
+      invalid.put("options", List.of(Map.of("text", "A", "correct", correct),
+          Map.of("text", "B", "correct", correct)));
+      payload.put("questions", List.of(assessmentQuestion(fixture.topicId(), "EASY"), invalid));
+      assessmentRequest(put(path), teacher, payload, 400);
+    }
+    assertEquals(original, getJson(path, teacher));
+  }
+
+  @Test
+  void assessmentAuthorizationAndArchiveProtectHistoricalResults() throws Exception {
+    var fixture = assessmentFixture();
+    var teacher = fixture.teacher();
+    var student = login("student3@gapmap.test");
+    var registration = mvc.perform(post("/api/auth/register").header("Origin", origin)
+            .contentType("application/json").content(json.writeValueAsString(Map.of(
+                "name", "MH1 Other Teacher", "email", UUID.randomUUID() + "@test.com",
+                "password", "GapMap123!", "role", "TEACHER", "teacherCode", "TEST-TEACHER"))))
+        .andExpect(status().isOk()).andReturn();
+    var other = cookieOf(registration);
+    var otherClass = assessmentRequest(post("/api/classes"), other, Map.of("name", "Other class"), 200);
+    var foreignPayload = fixture.payload();
+    foreignPayload.put("classRoomId", otherClass.get("id").asLong());
+    assessmentRequest(post("/api/assessments"), teacher, foreignPayload, 403);
+    foreignPayload.put("classRoomId", fixture.classroom().get("id").asLong());
+    foreignPayload.put("questions", List.of(assessmentQuestion(assessmentTopic(other), "EASY")));
+    assessmentRequest(post("/api/assessments"), teacher, foreignPayload, 403);
+
+    assessmentRequest(post("/api/classes/join"), student,
+        Map.of("code", fixture.classroom().get("joinCode").asText()), 200);
+    var payload = fixture.payload();
+    payload.put("published", true);
+    var created = assessmentRequest(post("/api/assessments"), teacher, payload, 200);
+    long id = created.get("id").asLong();
+    String path = "/api/assessments/" + id;
+    assessmentRequest(get("/api/assessments"), null, null, 401);
+    for (Cookie caller : Arrays.asList(null, student)) {
+      int expected = caller == null ? 401 : 403;
+      assessmentRequest(post("/api/assessments"), caller, payload, expected);
+      assessmentRequest(put(path), caller, payload, expected);
+      assessmentRequest(delete(path), caller, null, expected);
+    }
+    payload.put("classRoomId", otherClass.get("id").asLong());
+    assertFalse(assessmentListed(other, id));
+    assessmentRequest(get(path), other, null, 403);
+    assessmentRequest(put(path), other, payload, 403);
+    assessmentRequest(delete(path), other, null, 403);
+    payload.put("classRoomId", fixture.classroom().get("id").asLong());
+
+    var answers = List.of(Map.of("questionId", created.at("/questions/0/id").asLong(),
+        "optionId", created.at("/questions/0/options/0/id").asLong(), "confidence", "VERY_SURE"));
+    var result = assessmentRequest(post("/api/attempts"), student,
+        Map.of("assessmentId", id, "submissionKey", UUID.randomUUID().toString(), "answers", answers), 200);
+    assertEquals(100.0, result.get("totalScore").asDouble());
+    String resultPath = "/api/results/" + result.get("id").asLong();
+    var persistedResult = getJson(resultPath, student);
+    assertEquals(result.get("answers"), persistedResult.get("answers"));
+    assertEquals(result.get("totalScore"), persistedResult.get("totalScore"));
+    var locked = getJson(path, teacher);
+    assertTrue(locked.get("locked").asBoolean());
+    payload.put("title", "Would corrupt historical results");
+    assessmentRequest(put(path), teacher, payload, 400);
+    assertEquals(locked, getJson(path, teacher));
+    assessmentRequest(delete(path), teacher, null, 200);
+    assertFalse(assessmentListed(student, id));
+    assertFalse(assessmentListed(teacher, id));
+    assessmentRequest(get(path), student, null, 400);
+    assessmentRequest(get(path), teacher, null, 400);
+    assessmentRequest(post("/api/attempts"), student,
+        Map.of("assessmentId", id, "submissionKey", UUID.randomUUID().toString(), "answers", answers), 400);
+    assertEquals(Boolean.TRUE, jdbc.queryForObject(
+        "select archived from assessments where id = ?", Boolean.class, id));
+    assertEquals(Boolean.FALSE, jdbc.queryForObject(
+        "select published from assessments where id = ?", Boolean.class, id));
+    assertEquals(persistedResult, getJson(resultPath, student));
+  }
+
+  private boolean assessmentListed(Cookie caller, long id) throws Exception {
+    for (var item : getJson("/api/assessments", caller)) {
+      if (item.get("id").asLong() == id) return true;
+    }
+    return false;
+  }
+
+  private record AssessmentFixture(Cookie teacher, JsonNode classroom, long topicId) {
+    Map<String, Object> payload() {
+      return new HashMap<>(Map.of(
+          "title", "MH1 draft", "classRoomId", classroom.get("id").asLong(),
+          "miniQuiz", true, "topicId", topicId, "published", false,
+          "questions", List.of(assessmentQuestion(topicId, "EASY"))));
+    }
+  }
+
+  private AssessmentFixture assessmentFixture() throws Exception {
+    Cookie teacher = login("teacher@gapmap.test");
+    var classroom = assessmentRequest(post("/api/classes"), teacher, Map.of("name", "MH1 class"), 200);
+    return new AssessmentFixture(teacher, classroom, assessmentTopic(teacher));
+  }
+
+  private long assessmentTopic(Cookie teacher) throws Exception {
+    return assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "MH1 " + UUID.randomUUID(), "prerequisiteIds", List.of()), 200)
+        .get("id").asLong();
+  }
+
+  private static Map<String, Object> assessmentQuestion(long topicId, Object difficulty) {
+    return new HashMap<>(Map.of(
+        "topicId", topicId, "difficulty", difficulty, "text", "Which option is correct?",
+        "explanation", "The first option is correct.",
+        "options", List.of(Map.of("text", "First", "correct", true),
+            Map.of("text", "Second", "correct", false))));
+  }
+
+  private JsonNode assessmentRequest(
+      org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
+      Cookie cookie, Object payload, int expected) throws Exception {
+    request.header("Origin", origin);
+    if (cookie != null) request.cookie(cookie);
+    if (payload != null)
+      request.contentType("application/json").content(json.writeValueAsString(payload));
+    return json.readTree(mvc.perform(request).andExpect(status().is(expected))
+        .andReturn().getResponse().getContentAsString());
+  }
+
+  @Test
   void otherTeachersCannotReadOrEditOwnedData() throws Exception {
     String email = UUID.randomUUID() + "@teacher.test";
     var r =
@@ -346,6 +1381,204 @@ class WorkflowIntegrationTest {
                 .content("{\"name\":\"Hacked\",\"prerequisiteIds\":[]}"))
         .andExpect(status().isForbidden());
     mvc.perform(get("/api/students/2/report").cookie(teacher)).andExpect(status().isForbidden());
+  }
+
+  @Test
+  void mh4ArchivedMaterialCannotBeUpdatedThroughAStaleRecommendation() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long classroom = masteryClassroom(teacher, student);
+    long topic = assessmentTopic(teacher);
+    long material = mh4Material(teacher, topic, "Archive this").get("id").asLong();
+    submitMastery(student, masteryQuiz(teacher, classroom, List.of(topic)), i -> false, false);
+    long recommendation = getJson("/api/recommendations", student).get(0).get("id").asLong();
+    assessmentRequest(delete("/api/materials/" + material), teacher, null, 200);
+    assertTrue(getJson("/api/recommendations", student).isEmpty());
+    assessmentRequest(patch("/api/recommendations/" + recommendation), student, Map.of("done", true), 400);
+    assertEquals("PENDING", jdbc.queryForObject(
+        "select status from recommendations where id = ?", String.class, recommendation));
+  }
+
+  @Test
+  void mh4ReassignedMaterialDoesNotAppearUnderItsOldTopic() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long classroom = masteryClassroom(teacher, student);
+    long topic = assessmentTopic(teacher), otherTopic = assessmentTopic(teacher);
+    long material = mh4Material(teacher, topic, "Move this").get("id").asLong();
+    submitMastery(student, masteryQuiz(teacher, classroom, List.of(topic)), i -> false, false);
+    long recommendation = getJson("/api/recommendations", student).get(0).get("id").asLong();
+    assessmentRequest(put("/api/materials/" + material), teacher,
+        Map.of("topicId", otherTopic, "title", "Moved", "type", "LESSON", "urlOrContent", "New topic"), 200);
+    assertTrue(getJson("/api/recommendations", student).isEmpty());
+    assessmentRequest(patch("/api/recommendations/" + recommendation), student, Map.of("done", true), 400);
+    assertEquals(1, getJson("/api/gaps", student).size());
+  }
+
+  private JsonNode mh4Material(Cookie teacher, long topic, String title) throws Exception {
+    return assessmentRequest(post("/api/materials"), teacher,
+        Map.of("topicId", topic, "title", title, "type", "LESSON", "urlOrContent", "Study notes"), 200);
+  }
+
+  @Test
+  void mh4GapLifecycleUsesLatestEvidenceWithoutDuplicatingRows() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    var outsideTeacher = registerSubmissionUser(Role.TEACHER);
+    long classroom = masteryClassroom(teacher, student, peer);
+    long topic = assessmentTopic(teacher);
+    long unassessed = assessmentTopic(teacher);
+    long material = mh4Material(teacher, topic, "Lifecycle resource").get("id").asLong();
+    mh4Material(teacher, unassessed, "Unassessed resource");
+    var quiz = masteryQuiz(teacher, classroom, Collections.nCopies(10, topic));
+    assertTrue(getJson("/api/gaps", student).isEmpty());
+    assertTrue(getJson("/api/recommendations", student).isEmpty());
+    assertTrue(assessmentRequest(post("/api/recommendations/refresh"), student, null, 200).isEmpty());
+    for (String path : List.of("/api/gaps", "/api/recommendations")) {
+      assessmentRequest(get(path), null, null, 401);
+      assessmentRequest(get(path), teacher, null, 403);
+    }
+    assessmentRequest(post("/api/recommendations/refresh"), null, null, 401);
+
+    var weak = submitMastery(student, quiz, i -> false, false);
+    var gap = getJson("/api/gaps", student).get(0);
+    var recommendation = getJson("/api/recommendations", student).get(0);
+    long gapId = gap.get("id").asLong(), recId = recommendation.get("id").asLong();
+    assertEquals("DIRECT", gap.get("gapType").asText());
+    assertEquals(topic, gap.get("topicId").asLong());
+    assertEquals(weak.get("id"), gap.get("attemptId"));
+    assertEquals(material, recommendation.at("/material/id").asLong());
+    assertEquals(topic, recommendation.at("/material/topicId").asLong());
+    String recPath = "/api/recommendations/" + recId;
+    assessmentRequest(patch(recPath), peer, Map.of("done", true), 403);
+    assessmentRequest(patch(recPath), null, Map.of("done", true), 401);
+    assertEquals("DONE", assessmentRequest(patch(recPath), student, Map.of("done", true), 200)
+        .get("status").asText());
+    var refreshed = assessmentRequest(post("/api/recommendations/refresh"), student, null, 200);
+    assertEquals(1, refreshed.size());
+    assertEquals(recId, refreshed.get(0).get("id").asLong());
+    assertEquals("DONE", refreshed.get(0).get("status").asText());
+
+    var developing = submitMastery(student, quiz, i -> i < 5, false);
+    var developedGap = getJson("/api/gaps", student).get(0);
+    assertEquals(gapId, developedGap.get("id").asLong());
+    assertEquals(developing.get("id"), developedGap.get("attemptId"));
+    assertEquals(recId, getJson("/api/recommendations", student).get(0).get("id").asLong());
+    assertTrue(getJson("/api/recommendations", student).get(0).get("explanation").asText().contains("50%"));
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    String report = "/api/students/" + studentId + "/report";
+    assertEquals(getJson("/api/gaps", student), getJson(report, teacher).get("gaps"));
+    assessmentRequest(get(report), peer, null, 403);
+    assessmentRequest(get(report), outsideTeacher, null, 403);
+    submitMastery(peer, quiz, i -> true, false);
+    assertTrue(getJson("/api/gaps", peer).isEmpty());
+    assertTrue(getJson("/api/recommendations", peer).isEmpty());
+    assertEquals(1, getJson("/api/gaps", student).size());
+
+    submitMastery(student, quiz, i -> i < 8, false);
+    assertTrue(getJson("/api/gaps", student).isEmpty());
+    assertTrue(getJson("/api/recommendations", student).isEmpty());
+    assertEquals("RESOLVED", jdbc.queryForObject(
+        "select status from learning_gaps where id = ?", String.class, gapId));
+    assessmentRequest(patch(recPath), student, Map.of("done", false), 400);
+
+    var declined = submitMastery(student, quiz, i -> i < 2, false);
+    var current = getJson("/api/gaps", student);
+    assertEquals(1, current.size());
+    assertEquals(gapId, current.get(0).get("id").asLong());
+    assertEquals(declined.get("id"), current.get(0).get("attemptId"));
+    assertEquals(recId, getJson("/api/recommendations", student).get(0).get("id").asLong());
+    assertEquals(1, jdbc.queryForObject(
+        "select count(*) from learning_gaps where student_id = ?", Integer.class, studentId));
+    assertEquals(1, jdbc.queryForObject(
+        "select count(*) from recommendations where student_id = ?", Integer.class, studentId));
+    assertEquals(weak.get("topics"),
+        getJson("/api/results/" + weak.get("id").asLong(), student).get("topics"));
+  }
+
+  @Test
+  void mh4PrerequisiteOrderAndMiniQuizEligibilityMatchTheStudyPathContract() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    long classroom = masteryClassroom(teacher, student, peer);
+    long inaccessibleClass = masteryClassroom(teacher);
+    long root = assessmentTopic(teacher);
+    long child = assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "MH4 Child", "prerequisiteIds", List.of(root)), 200).get("id").asLong();
+    long noMaterial = assessmentTopic(teacher);
+    long strong = assessmentTopic(teacher);
+    long rootMaterial = mh4Material(teacher, root, "Prerequisite resource").get("id").asLong();
+    long childMaterial = mh4Material(teacher, child, "Developing resource").get("id").asLong();
+    mh4Material(teacher, strong, "Strong topic resource");
+    var evidence = masteryQuiz(teacher, classroom, List.of(root, child, child, noMaterial, strong));
+    submitMastery(student, evidence, i -> i == 1 || i == 4, true);
+    var gaps = getJson("/api/gaps", student);
+    var entries = new HashSet<String>();
+    gaps.forEach(g -> entries.add(g.get("topicId").asLong() + ":" + g.get("gapType").asText()));
+    assertEquals(Set.of(root + ":ROOT", root + ":MISCONCEPTION", child + ":DIRECT",
+        child + ":MISCONCEPTION", noMaterial + ":DIRECT", noMaterial + ":MISCONCEPTION"), entries);
+    assertEquals(entries.size(), gaps.size());
+    var path = getJson("/api/recommendations", student);
+    assertEquals(4, path.size());
+    var kinds = List.of("ROOT", "DIRECT", "MISCONCEPTION", "MISCONCEPTION");
+    var resources = List.of(rootMaterial, childMaterial, rootMaterial, childMaterial);
+    for (int i = 0; i < path.size(); i++) {
+      var item = path.get(i);
+      assertEquals(kinds.get(i), item.get("gapType").asText());
+      assertEquals(resources.get(i).longValue(), item.at("/material/id").asLong());
+      assertEquals(item.get("topicId"), item.at("/material/topicId"));
+      assertEquals(i + 1, item.get("orderIndex").asInt());
+    }
+    assertEquals(path, assessmentRequest(post("/api/recommendations/refresh"), student, null, 200));
+
+    long valid = mh4MiniQuiz(teacher, classroom, child, true).get("id").asLong();
+    long draft = mh4MiniQuiz(teacher, classroom, child, false).get("id").asLong();
+    long excluded = mh4MiniQuiz(teacher, inaccessibleClass, child, true).get("id").asLong();
+    var archived = mh4MiniQuiz(teacher, classroom, child, true);
+    submitMastery(peer, archived, i -> true, false);
+    long archivedId = archived.get("id").asLong();
+    assessmentRequest(delete("/api/assessments/" + archivedId), teacher, null, 200);
+    long unrelated = mh4MiniQuiz(teacher, classroom, root, true).get("id").asLong();
+    var relevant = new ArrayList<Long>();
+    getJson("/api/assessments", student).forEach(a -> {
+      if (a.get("miniQuiz").asBoolean() && a.get("topicId").asLong() == child) {
+        relevant.add(a.get("id").asLong());
+      }
+    });
+    assertEquals(List.of(valid), relevant);
+    assertTrue(assessmentListed(student, unrelated));
+    assertFalse(assessmentListed(student, draft));
+    assertFalse(assessmentListed(student, excluded));
+    assertFalse(assessmentListed(student, archivedId));
+    assertEquals(path, getJson("/api/recommendations", student));
+  }
+
+  @Test
+  void mh4StrongMasteryCanStillHaveAnIndependentMisconception() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long classroom = masteryClassroom(teacher, student);
+    long topic = assessmentTopic(teacher);
+    long material = mh4Material(teacher, topic, "Targeted explanation").get("id").asLong();
+    var quiz = masteryQuiz(teacher, classroom, Collections.nCopies(5, topic));
+    var result = submitMastery(student, quiz, i -> i < 4, true);
+    assertEquals(80, result.get("totalScore").asDouble());
+    var gaps = getJson("/api/gaps", student);
+    assertEquals(1, gaps.size());
+    assertEquals("MISCONCEPTION", gaps.get(0).get("gapType").asText());
+    var path = getJson("/api/recommendations", student);
+    assertEquals(1, path.size());
+    assertEquals(material, path.get(0).at("/material/id").asLong());
+    assertEquals("MISCONCEPTION", path.get(0).get("gapType").asText());
+  }
+
+  private JsonNode mh4MiniQuiz(Cookie teacher, long classroom, long topic, boolean published)
+      throws Exception {
+    return assessmentRequest(post("/api/assessments"), teacher, Map.of(
+        "title", "MH4 practice", "classRoomId", classroom, "miniQuiz", true, "topicId", topic,
+        "published", published, "questions", List.of(assessmentQuestion(topic, "EASY"))), 200);
   }
 
   @Test
@@ -435,9 +1668,11 @@ class WorkflowIntegrationTest {
     long before = attempts.count();
     var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
     try {
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
       java.util.concurrent.Callable<Long> call =
-          () ->
-              json.readTree(
+          () -> {
+            barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return json.readTree(
                       mvc.perform(
                               post("/api/attempts")
                                   .cookie(s)
@@ -450,12 +1685,14 @@ class WorkflowIntegrationTest {
                           .getContentAsString())
                   .get("id")
                   .asLong();
+          };
       var f1 = executor.submit(call);
       var f2 = executor.submit(call);
-      assertEquals(
-          f1.get(20, java.util.concurrent.TimeUnit.SECONDS),
-          f2.get(20, java.util.concurrent.TimeUnit.SECONDS));
+      long id = f1.get(20, java.util.concurrent.TimeUnit.SECONDS);
+      assertEquals(id, f2.get(20, java.util.concurrent.TimeUnit.SECONDS));
       assertEquals(before + 1, attempts.count());
+      assertEquals(answers.size(), jdbc.queryForObject(
+          "select count(*) from responses where attempt_id = ?", Integer.class, id));
     } finally {
       executor.shutdownNow();
     }
@@ -484,7 +1721,9 @@ class WorkflowIntegrationTest {
   }
 
   @Test
-  void registerResetPasswordAndLogoutWork() throws Exception {
+  @ExtendWith(OutputCaptureExtension.class)
+  void registerResetPasswordAndLogoutWork(CapturedOutput output) throws Exception {
+    when(resetMail.available()).thenReturn(true);
     String email = "reset-" + UUID.randomUUID() + "@test.com";
     var reg =
         mvc.perform(
@@ -504,14 +1743,40 @@ class WorkflowIntegrationTest {
     mvc.perform(get("/api/auth/me").cookie(old)).andExpect(status().isOk());
     send("/api/auth/register", Map.of("name", "Dup", "email", email, "password", "OldPassword123", "role", "STUDENT"), 400);
 
-    // Unknown emails get the same answer and no link.
-    send("/api/auth/forgot-password", Map.of("email", "nobody-" + UUID.randomUUID() + "@test.com"), 200);
-    String link = authService.requestReset(new ForgotPassword(email)).orElseThrow();
-    String token = link.substring(link.indexOf("token=") + 6);
+    var unknown = forgotPassword("nobody-" + UUID.randomUUID() + "@test.com", origin, 200);
+    verify(resetMail, never()).enqueue(anyString(), anyString(), any());
+    var known = forgotPassword(email, origin, 200);
+    assertEquals(json.readTree(unknown), json.readTree(known));
+    var response = json.readTree(known);
+    assertEquals(1, response.size());
+    assertTrue(response.hasNonNull("message"));
+    String token = deliveredTokens(email, 1).get(0);
+    assertEquals(32, Base64.getUrlDecoder().decode(token).length);
+    String expectedHash = HexFormat.of().formatHex(
+        MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+    assertTrue(resets.findUserIdByTokenHash(expectedHash).isPresent());
+    assertTrue(resets.findUserIdByTokenHash(token).isEmpty());
 
     send("/api/auth/reset-password", Map.of("token", "not-a-real-token", "password", "NewPassword123"), 400);
     send("/api/auth/reset-password", Map.of("token", token, "password", "short"), 400);
-    send("/api/auth/reset-password", Map.of("token", token, "password", "NewPassword123"), 200);
+    send("/api/auth/reset-password", Map.of("token", token, "password", "é".repeat(37)), 400);
+    mvc.perform(post("/api/auth/reset-password")
+            .cookie(new Cookie("gapmap_session", "invalid"))
+            .header("Origin", "https://evil.example")
+            .contentType("application/json")
+            .content(json.writeValueAsString(Map.of("token", token, "password", "NewPassword123"))))
+        .andExpect(status().isForbidden());
+    String oldHash = users.findByEmail(email).orElseThrow().passwordHash;
+    mvc.perform(post("/api/auth/reset-password")
+            .cookie(new Cookie("gapmap_session", "invalid"))
+            .header("Origin", origin)
+            .contentType("application/json")
+            .content(json.writeValueAsString(Map.of("token", token, "password", "NewPassword123"))))
+        .andExpect(status().isOk());
+    String newHash = users.findByEmail(email).orElseThrow().passwordHash;
+    assertNotEquals(oldHash, newHash);
+    assertNotEquals("NewPassword123", newHash);
+    assertTrue(passwords.matches("NewPassword123", newHash));
     send("/api/auth/reset-password", Map.of("token", token, "password", "AnotherPass123"), 400);
 
     mvc.perform(get("/api/auth/me").cookie(old)).andExpect(status().isUnauthorized());
@@ -532,5 +1797,76 @@ class WorkflowIntegrationTest {
     mvc.perform(post("/api/auth/logout").header("Origin", origin))
         .andExpect(status().isNoContent())
         .andExpect(header().string("Set-Cookie", org.hamcrest.Matchers.containsString("Max-Age=0")));
+    assertFalse(output.getAll().contains(token), "Reset token appeared in application logs");
+  }
+
+  @Test
+  void resetExpiryReplacementAndRequestLimitAreEnforced() throws Exception {
+    when(resetMail.available()).thenReturn(true);
+    String email = "limits-" + UUID.randomUUID() + "@test.com";
+    send("/api/auth/register",
+        Map.of("name", "Reset Tester", "email", email, "password", "OldPassword123",
+            "role", "STUDENT"), 200);
+    forgotPassword(email, "https://evil.example", 403);
+    var accepted = forgotPassword(email, origin, 200);
+    forgotPassword(email, origin, 200);
+    forgotPassword(email, origin, 200);
+    assertEquals(accepted, forgotPassword(email, origin, 200));
+    var tokens = deliveredTokens(email, 3);
+    assertEquals(3, Set.copyOf(tokens).size());
+    long userId = users.findByEmail(email).orElseThrow().id;
+    var expiry = jdbc.queryForList(
+        "select created_at, expires_at, used_at from password_reset_tokens where user_id = ? order by id",
+        userId);
+    assertEquals(3, expiry.size());
+    assertNotNull(expiry.get(0).get("used_at"));
+    assertNotNull(expiry.get(1).get("used_at"));
+    assertNull(expiry.get(2).get("used_at"));
+    Instant createdAt = jdbcInstant(expiry.get(2).get("created_at"));
+    Instant expiresAt = jdbcInstant(expiry.get(2).get("expires_at"));
+    assertEquals(java.time.Duration.ofMinutes(30), java.time.Duration.between(createdAt, expiresAt));
+    send("/api/auth/reset-password",
+        Map.of("token", tokens.get(0), "password", "NewPassword123"), 400);
+    jdbc.update("update password_reset_tokens set expires_at = ? where user_id = ? and used_at is null",
+        Timestamp.from(Instant.now().minusSeconds(1)), userId);
+    send("/api/auth/reset-password",
+        Map.of("token", tokens.get(2), "password", "NewPassword123"), 400);
+    send("/api/auth/login", Map.of("email", email, "password", "OldPassword123"), 200);
+  }
+
+  private static Instant jdbcInstant(Object value) {
+    if (value instanceof Timestamp timestamp) return timestamp.toInstant();
+    return assertInstanceOf(java.time.OffsetDateTime.class, value).toInstant();
+  }
+
+  @Test
+  void unconfiguredResetDeliveryReturnsSameUnavailableResponseForEveryAccount() throws Exception {
+    long tokenCount = resets.count();
+    var known = forgotPassword("student1@gapmap.test", origin, 503);
+    assertEquals(known, forgotPassword("unknown@gapmap.test", origin, 503));
+    assertEquals("Password reset is currently unavailable.", json.readTree(known).get("message").asText());
+    assertEquals(tokenCount, resets.count());
+    verify(resetMail, never()).enqueue(anyString(), anyString(), any());
+  }
+
+  private String forgotPassword(String email, String requestOrigin, int expected) throws Exception {
+    return mvc.perform(post("/api/auth/forgot-password")
+            .cookie(new Cookie("gapmap_session", "invalid"))
+            .header("Origin", requestOrigin)
+            .contentType("application/json")
+            .content(json.writeValueAsString(Map.of("email", email))))
+        .andExpect(status().is(expected)).andReturn().getResponse().getContentAsString();
+  }
+
+  private List<String> deliveredTokens(String email, int count) {
+    var links = ArgumentCaptor.forClass(String.class);
+    verify(resetMail, times(count)).enqueue(eq(email), links.capture(), any(Instant.class));
+    return links.getAllValues().stream().map(value -> {
+      var link = URI.create(value);
+      assertEquals(origin, link.getScheme() + "://" + link.getAuthority());
+      assertEquals("/reset-password", link.getPath());
+      assertTrue(link.getQuery().matches("token=[A-Za-z0-9_-]{43}"));
+      return link.getQuery().substring("token=".length());
+    }).toList();
   }
 }
