@@ -27,6 +27,7 @@ import {
   ProgressChart,
   RecentAttempts,
   CardTitle,
+  CardScroll,
   Badge,
   Empty,
   ErrorBox,
@@ -221,24 +222,28 @@ export function StudentDashboard() {
             <div className="metrics student-dashboard-metrics">
               <Metric
                 title="Latest assessment"
+                countUp
                 value={latest ? percent(latest.totalScore) : "—"}
                 note={latest ? latest.assessment : "Your starting point awaits"}
                 icon={ClipboardCheck}
               />
               <Metric
                 title="Strong topics"
+                countUp
                 value={`${strong} / ${d.mastery.length}`}
                 note="Keep building on what you know"
                 icon={Target}
               />
               <Metric
                 title="Topics to work on"
+                countUp
                 value={new Set(d.gaps.map((g) => g.topicId)).size}
                 note="Opportunities for your next step"
                 icon={Route}
               />
               <Metric
                 title="Activities completed"
+                countUp
                 value={
                   d.recommendations.filter((r) => r.status === "DONE").length
                 }
@@ -337,24 +342,28 @@ export function TeacherDashboard() {
             <div className="metrics">
               <Metric
                 title="Students"
+                countUp
                 value={d.students.length}
                 note="Across your classes"
                 icon={Users}
               />
               <Metric
                 title="Assessments"
+                countUp
                 value={d.assessmentCount}
                 note="Including topic mini-quizzes"
                 icon={ClipboardCheck}
               />
               <Metric
                 title="May need support"
+                countUp
                 value={support.length}
                 note="At least one topic needs practice"
                 icon={Target}
               />
               <Metric
                 title="Topics assessed"
+                countUp
                 value={d.topics.length}
                 note="Based on latest student results"
                 icon={TrendingUp}
@@ -366,7 +375,7 @@ export function TeacherDashboard() {
                 subtitle="Latest mastery by student and topic. Select a name to see their report."
               />
               {d.students.length ? (
-                <div className="table-wrap">
+                <CardScroll label="Classroom learning map" className="table-wrap">
                   <table className="heatmap">
                     <thead>
                       <tr>
@@ -415,7 +424,7 @@ export function TeacherDashboard() {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </CardScroll>
               ) : (
                 <Empty title="Invite your first students">
                   Create a class and share its join code.
@@ -437,24 +446,26 @@ export function TeacherDashboard() {
                   subtitle="Topics ordered from lowest to highest class average"
                 />
                 {d.topics.length ? (
-                  d.topics.map((t) => (
-                    <div className="weak-topic" key={t.topicId}>
-                      <div className="row">
-                        <strong>{t.topic}</strong>
-                        <b>{percent(t.average)}</b>
+                  <CardScroll label="Topics needing support">
+                    {d.topics.map((t) => (
+                      <div className="weak-topic" key={t.topicId}>
+                        <div className="row">
+                          <strong>{t.topic}</strong>
+                          <b>{percent(t.average)}</b>
+                        </div>
+                        <div className="track">
+                          <div
+                            className="developing"
+                            style={{ width: t.average + "%" }}
+                          />
+                        </div>
+                        <small>
+                          {t.needsSupport} need practice · {t.misconceptions}{" "}
+                          possible misconceptions · {t.assessed} assessed
+                        </small>
                       </div>
-                      <div className="track">
-                        <div
-                          className="developing"
-                          style={{ width: t.average + "%" }}
-                        />
-                      </div>
-                      <small>
-                        {t.needsSupport} need practice · {t.misconceptions}{" "}
-                        possible misconceptions · {t.assessed} assessed
-                      </small>
-                    </div>
-                  ))
+                    ))}
+                  </CardScroll>
                 ) : (
                   <Empty title="No results yet">
                     Class insights appear after students submit.
@@ -467,25 +478,27 @@ export function TeacherDashboard() {
                   subtitle="Students with a topic currently below Developing"
                 />
                 {support.length ? (
-                  support.map((s) => (
-                    <Link
-                      key={s.student.id}
-                      to={"/students/" + s.student.id}
-                      className="student-row"
-                    >
-                      <div className="avatar">{s.student.name[0]}</div>
-                      <div>
-                        <strong>{s.student.name}</strong>
-                        <small>
-                          {s.mastery
-                            .filter((t) => t.masteryLevel === "NEEDS_PRACTICE")
-                            .map((t) => t.topic)
-                            .join(", ")}
-                        </small>
-                      </div>
-                      <ArrowUpRight size={18} />
-                    </Link>
-                  ))
+                  <CardScroll label="Students needing support">
+                    {support.map((s) => (
+                      <Link
+                        key={s.student.id}
+                        to={"/students/" + s.student.id}
+                        className="student-row"
+                      >
+                        <div className="avatar">{s.student.name[0]}</div>
+                        <div>
+                          <strong>{s.student.name}</strong>
+                          <small>
+                            {s.mastery
+                              .filter((t) => t.masteryLevel === "NEEDS_PRACTICE")
+                              .map((t) => t.topic)
+                              .join(", ")}
+                          </small>
+                        </div>
+                        <ArrowUpRight size={18} />
+                      </Link>
+                    ))}
+                  </CardScroll>
                 ) : (
                   <Empty title="No support flags">
                     No assessed students currently have a topic marked Needs
@@ -524,12 +537,14 @@ export function Progress() {
           <div className="dashboard-grid">
             <section className="card">
               <CardTitle title="Current topic mastery" />
-              <TopicBars topics={d.mastery} />
+              <CardScroll label="Current topic mastery">
+                <TopicBars topics={d.mastery} />
+              </CardScroll>
             </section>
             <section className="card">
               <CardTitle title="All attempts" />
               {d.attempts.length ? (
-                <div className="attempt-list">
+                <CardScroll label="All attempts" className="attempt-list">
                   {[...d.attempts].reverse().map((a) => (
                     <Link
                       to={"/results/" + a.id}
@@ -547,7 +562,7 @@ export function Progress() {
                       <ArrowUpRight size={16} />
                     </Link>
                   ))}
-                </div>
+                </CardScroll>
               ) : (
                 <Empty />
               )}
@@ -590,7 +605,9 @@ export function StudentReport() {
           <div className="dashboard-grid">
             <section className="card">
               <CardTitle title="Latest topic mastery" />
-              <TopicBars topics={d.mastery} />
+              <CardScroll label="Latest topic mastery">
+                <TopicBars topics={d.mastery} />
+              </CardScroll>
             </section>
             <section className="card">
               <CardTitle title="Progress over time" />
@@ -603,14 +620,16 @@ export function StudentReport() {
               subtitle="Possible misconceptions are signals to investigate, not diagnoses."
             />
             {d.gaps.length ? (
-              <div className="gap-chips">
-                {d.gaps.map((g) => (
-                  <div key={g.id}>
-                    <strong>{g.topic}</strong>
-                    <Badge value={g.gapType} />
-                  </div>
-                ))}
-              </div>
+              <CardScroll label="Identified learning gaps">
+                <div className="gap-chips">
+                  {d.gaps.map((g) => (
+                    <div key={g.id}>
+                      <strong>{g.topic}</strong>
+                      <Badge value={g.gapType} />
+                    </div>
+                  ))}
+                </div>
+              </CardScroll>
             ) : (
               <Empty title="No current gaps" />
             )}
@@ -621,16 +640,18 @@ export function StudentReport() {
           </section>
           <section className="card">
             <CardTitle title="Recommended next steps" />
-            {d.recommendations.map((r) => (
-              <div className="report-rec" key={r.id}>
-                <span className="step-number">{r.orderIndex}</span>
-                <div>
-                  <strong>{r.material.title}</strong>
-                  <p>{r.explanation}</p>
+            <CardScroll label="Recommended next steps">
+              {d.recommendations.map((r) => (
+                <div className="report-rec" key={r.id}>
+                  <span className="step-number">{r.orderIndex}</span>
+                  <div>
+                    <strong>{r.material.title}</strong>
+                    <p>{r.explanation}</p>
+                  </div>
+                  <Badge value={r.status} />
                 </div>
-                <Badge value={r.status} />
-              </div>
-            ))}
+              ))}
+            </CardScroll>
           </section>
         </>
       )}
@@ -659,44 +680,48 @@ export function Results() {
               title="The story behind your score"
               subtitle="Each topic is a new opportunity to understand a little more."
             />
-            <TopicBars topics={d.topics} />
+            <CardScroll label="Topic scores">
+              <TopicBars topics={d.topics} />
+            </CardScroll>
           </section>
           <section className="card">
             <CardTitle
               title="Review your thinking"
               subtitle="Compare your answer, confidence, and the explanation."
             />
-            {d.answers.map((a, i) => (
-              <div
-                className={
-                  "answer-review " + (a.correct ? "correct" : "incorrect")
-                }
-                key={a.questionId}
-              >
-                <div className="row">
-                  <span className="eyebrow">QUESTION {i + 1}</span>
-                  <Badge value={a.correct ? "CORRECT" : "INCORRECT"} />
-                </div>
-                <h3>{a.question}</h3>
-                <p>
-                  Your answer: <strong>{a.selected}</strong>
-                </p>
-                {!a.correct && (
-                  <p>
-                    Correct answer: <strong>{a.correctAnswer}</strong>
-                  </p>
-                )}
-                <small>Confidence: {label(a.confidence)}</small>
-                {a.misconception && (
-                  <div className="misconception">
-                    <Lightbulb size={17} />
-                    Possible misconception: you were very sure of this incorrect
-                    answer.
+            <CardScroll label="Review your thinking" className="card-scroll--review">
+              {d.answers.map((a, i) => (
+                <div
+                  className={
+                    "answer-review " + (a.correct ? "correct" : "incorrect")
+                  }
+                  key={a.questionId}
+                >
+                  <div className="row">
+                    <span className="eyebrow">QUESTION {i + 1}</span>
+                    <Badge value={a.correct ? "CORRECT" : "INCORRECT"} />
                   </div>
-                )}
-                <div className="explanation">{a.explanation}</div>
-              </div>
-            ))}
+                  <h3>{a.question}</h3>
+                  <p>
+                    Your answer: <strong>{a.selected}</strong>
+                  </p>
+                  {!a.correct && (
+                    <p>
+                      Correct answer: <strong>{a.correctAnswer}</strong>
+                    </p>
+                  )}
+                  <small>Confidence: {label(a.confidence)}</small>
+                  {a.misconception && (
+                    <div className="misconception">
+                      <Lightbulb size={17} />
+                      Possible misconception: you were very sure of this incorrect
+                      answer.
+                    </div>
+                  )}
+                  <div className="explanation">{a.explanation}</div>
+                </div>
+              ))}
+            </CardScroll>
           </section>
           <Link className="secondary" to="/">
             Back to overview <ArrowRight size={17} />
@@ -780,7 +805,7 @@ export function StudyPath() {
             </div>
             <ErrorBox error={error} />
             {d.gaps.length > 0 && (
-              <div className="gap-chips">
+              <div className="gap-chips study-path-topics">
                 {d.gaps.map((g) => (
                   <div key={g.id}>
                     <strong>{g.topic}</strong>
