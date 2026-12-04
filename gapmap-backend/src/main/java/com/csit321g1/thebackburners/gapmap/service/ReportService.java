@@ -16,71 +16,80 @@ import com.csit321g1.thebackburners.gapmap.repository.*;
 public class ReportService {
   final AccessService access;
   final UserRepository users;
-  final ClassRoomRepository classes;
-  final AttemptRepository attempts;
-  final PrerequisiteService prerequisites;
-  final LearningGapRepository gaps;
   final RecommendationRepository recommendations;
   final AssessmentRepository assessments;
   final TeacherDashboardQueries dashboard;
+  final StudentReportQueries studentReports;
 
   public ReportService(
       AccessService ac,
       UserRepository u,
-      ClassRoomRepository c,
-      AttemptRepository a,
-      PrerequisiteService p,
-      LearningGapRepository g,
       RecommendationRepository r,
       AssessmentRepository as,
-      TeacherDashboardQueries dashboard) {
+      TeacherDashboardQueries dashboard,
+      StudentReportQueries studentReports) {
     access = ac;
     users = u;
-    classes = c;
-    attempts = a;
-    prerequisites = p;
-    gaps = g;
     recommendations = r;
     assessments = as;
     this.dashboard = dashboard;
+    this.studentReports = studentReports;
   }
 
-  private boolean visible(Topic t) {
-    return access.current().role == Role.STUDENT || t.teacher.id.equals(access.current().id);
+  @Transactional(readOnly = true)
+  public StudentReport student() {
+    var account = access.currentAccount();
+    require(account.role() == Role.STUDENT, "Select a student");
+    return studentReport(
+        new UserView(account.id(), account.name(), account.email(), account.role()), null);
   }
 
+  @Transactional(readOnly = true)
   public StudentReport report(Long id) {
-    User viewer = access.current();
-    if (!viewer.id.equals(id)) {
-      require(viewer.role == Role.TEACHER, "Access denied");
-      boolean enrolled =
-          classes.findByTeacherId(viewer.id).stream()
-              .anyMatch(c -> c.students.stream().anyMatch(s -> s.id.equals(id)));
-      if (!enrolled)
+    var viewer = access.currentAccount();
+    if (!viewer.id().equals(id)) {
+      require(viewer.role() == Role.TEACHER, "Access denied");
+      if (!studentReports.isEnrolled(viewer.id(), id)) {
         throw new org.springframework.security.access.AccessDeniedException(
             "Student not in your classes");
+      }
     }
-    User student = found(users.findById(id));
-    require(student.role == Role.STUDENT, "Select a student");
+    UserView student;
+    if (viewer.id().equals(id)) {
+      require(viewer.role() == Role.STUDENT, "Select a student");
+      student = new UserView(viewer.id(), viewer.name(), viewer.email(), viewer.role());
+    } else {
+      User target = found(users.findById(id));
+      require(target.role == Role.STUDENT, "Select a student");
+      student = AuthService.view(target);
+    }
+    Long teacherFilter = viewer.role() == Role.STUDENT ? null : viewer.id();
+    return studentReport(student, teacherFilter);
+  }
+
+  private StudentReport studentReport(UserView student, Long teacherId) {
+    var attemptRows = studentReports.attempts(student.id(), teacherId);
+    List<AttemptView> history;
+    if (attemptRows.isEmpty()) {
+      history = List.of();
+    } else {
+      var scores = group(studentReports.attemptScores(student.id(), teacherId),
+          TeacherDashboardQueries.OwnedScore::ownerId, TeacherDashboardQueries.OwnedScore::score);
+      var answers = group(studentReports.answers(student.id(), teacherId),
+          TeacherDashboardQueries.AttemptAnswer::attemptId,
+          TeacherDashboardQueries.AttemptAnswer::answer);
+      history = attemptRows.stream()
+          .map(row -> row.view(
+              scores.getOrDefault(row.id(), List.of()),
+              answers.getOrDefault(row.id(), List.of())))
+          .toList();
+    }
     return new StudentReport(
-        AuthService.view(student),
-        attempts.findByStudentIdOrderBySubmittedAtAscIdAsc(id).stream()
-            .filter(a -> viewer.role == Role.STUDENT || a.assessment.createdBy.id.equals(viewer.id))
-            .map(AttemptService::view)
-            .toList(),
-        prerequisites.latest(id).values().stream()
-            .filter(t -> visible(t.topic))
-            .map(AttemptService::topicScore)
-            .toList(),
-        gaps.findByStudentIdOrderByIdDesc(id).stream()
-            .filter(g -> visible(g.topic) && g.status != Status.RESOLVED)
-            .map(
-                g -> new GapView(g.id, g.topic.id, g.topic.name, g.gapType, g.status, g.attempt.id))
-            .toList(),
-        recommendations.findByStudentIdOrderByOrderIndexAscIdAsc(id).stream()
-            .filter(r -> visible(r.gap.topic) && activeRecommendation(r))
-            .map(ReportService::recommendationView)
-            .toList());
+        student,
+        history,
+        studentReports.latestScores(student.id(), teacherId),
+        studentReports.gaps(student.id(), teacherId),
+        studentReports.recommendations(student.id(), teacherId));
   }
 
   public static RecommendationView recommendationView(Recommendation r) {

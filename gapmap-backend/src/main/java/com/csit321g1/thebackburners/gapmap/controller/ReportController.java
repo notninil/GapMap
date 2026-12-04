@@ -37,7 +37,7 @@ public class ReportController {
   @GetMapping({"/dashboards/student", "/progress"})
   @PreAuthorize("hasRole('STUDENT')")
   public StudentReport student() {
-    return reports.report(access.current().id);
+    return reports.student();
   }
 
   @GetMapping("/gaps")
