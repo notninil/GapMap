@@ -20,7 +20,6 @@ import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.*;
@@ -55,19 +54,29 @@ public class SecurityConfig {
 
   private static AuthenticatedAccount accountPrincipal(Jwt jwt, UserRepository users) {
     // Spring Security invokes this after JWT verification and before authenticating the request.
-    // A password reset increments the account version and invalidates older tokens.
+    // A password reset increments the account version and a role change invalidates older role claims.
+    Object version = jwt.getClaims().get("tv");
+    Object role = jwt.getClaims().get("role");
+    if (jwt.getExpiresAt() == null || !(version instanceof Integer || version instanceof Long)
+        || !(role instanceof String claimedRole)) {
+      throw invalidSession();
+    }
     try {
       var account = users.findById(Long.valueOf(jwt.getSubject()));
-      Object version = jwt.getClaims().get("tv");
-      int claimed = version instanceof Number n ? n.intValue() : 0;
-      if (account.isPresent() && account.get().version() == claimed) {
+      if (account.isPresent()
+          && account.get().version() == ((Number) version).longValue()
+          && account.get().role.name().equals(claimedRole)) {
         var user = account.get();
-        return new AuthenticatedAccount(user.id, user.name, user.email, user.role);
+        return new AuthenticatedAccount(user.id, user.name, user.email, user.role, user.version());
       }
     } catch (RuntimeException ignored) {
       // Preserve the existing authentication failure for malformed IDs and failed account reads.
     }
-    throw new InvalidBearerTokenException("Session is no longer valid");
+    throw invalidSession();
+  }
+
+  private static InvalidBearerTokenException invalidSession() {
+    return new InvalidBearerTokenException("Session is no longer valid");
   }
 
   @Bean
@@ -80,11 +89,8 @@ public class SecurityConfig {
   @Bean
   SecurityFilterChain security(HttpSecurity h, Environment environment, UserRepository users)
       throws Exception {
-    var authorities = new JwtGrantedAuthoritiesConverter();
-    authorities.setAuthoritiesClaimName("role");
-    authorities.setAuthorityPrefix("ROLE_");
     var converter = new JwtAuthenticationConverter();
-    converter.setJwtGrantedAuthoritiesConverter(authorities);
+    converter.setJwtGrantedAuthoritiesConverter(jwt -> List.of());
     converter.setJwtPrincipalConverter(jwt -> accountPrincipal(jwt, users));
     h.cors(c -> c.configurationSource(cors()))
         .csrf(c -> c.disable())

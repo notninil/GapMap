@@ -107,14 +107,11 @@ public class ReportService {
   @Transactional(readOnly = true)
   public TeacherDashboard teacher() {
     var account = access.currentAccount();
-    var roster = dashboard.roster(account.id());
-    List<StudentReport> reports;
-    if (account.role() == Role.TEACHER) {
-      reports = teacherReports(account.id(), roster);
-    } else {
-      // A stale teacher authority still reaches this endpoint. Retain the per-report access checks.
-      reports = roster.stream().map(UserView::id).distinct().map(this::report).toList();
+    if (account.role() != Role.TEACHER) {
+      throw new org.springframework.security.access.AccessDeniedException("Access denied");
     }
+    var roster = dashboard.roster(account.id());
+    List<StudentReport> reports = teacherReports(account.id(), roster);
     return new TeacherDashboard(reports, classTopics(reports),
         Math.toIntExact(assessments.countByCreatedByIdAndArchivedFalse(account.id())));
   }
@@ -184,8 +181,9 @@ public class ReportService {
   }
 
   public RecommendationView done(Long id, boolean done) {
+    User student = access.lockCurrent(Role.STUDENT);
     Recommendation r = found(recommendations.findById(id));
-    if (!r.student.id.equals(access.current().id))
+    if (!r.student.id.equals(student.id))
       throw new org.springframework.security.access.AccessDeniedException(
           "This recommendation belongs to another student");
     require(activeRecommendation(r), "This recommendation is no longer active");

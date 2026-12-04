@@ -6,6 +6,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import com.csit321g1.thebackburners.gapmap.dto.Dtos.*;
+import com.csit321g1.thebackburners.gapmap.entity.Role;
 import com.csit321g1.thebackburners.gapmap.service.*;
 
 @RestController
@@ -50,7 +51,7 @@ public class ReportController {
   @PreAuthorize("hasRole('STUDENT')")
   @org.springframework.transaction.annotation.Transactional
   public List<RecommendationView> refresh() {
-    var u = access.lockCurrent();
+    var u = access.lockCurrent(Role.STUDENT);
     paths.generateStudyPath(u.id);
     return reports.report(u.id).recommendations();
   }

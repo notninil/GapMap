@@ -17,7 +17,6 @@ import com.csit321g1.thebackburners.gapmap.repository.*;
 public class AttemptService {
   final AttemptRepository attempts;
   final AssessmentRepository assessments;
-  final UserRepository users;
   final AccessService access;
   final AnalysisService analysis;
   final StudyPathService paths;
@@ -25,13 +24,11 @@ public class AttemptService {
   public AttemptService(
       AttemptRepository a,
       AssessmentRepository q,
-      UserRepository u,
       AccessService ac,
       AnalysisService an,
       StudyPathService p) {
     attempts = a;
     assessments = q;
-    users = u;
     access = ac;
     analysis = an;
     paths = p;
@@ -39,8 +36,7 @@ public class AttemptService {
 
   @Transactional
   public AttemptView submit(Submission d) {
-    User student = found(users.lockById(access.current().id));
-    require(student.role == Role.STUDENT, "Only students can submit");
+    User student = access.lockCurrent(Role.STUDENT);
     String hash = fingerprint(d);
     var previous = attempts.findByStudentIdAndSubmissionKey(student.id, d.submissionKey());
     if (previous.isPresent()) {

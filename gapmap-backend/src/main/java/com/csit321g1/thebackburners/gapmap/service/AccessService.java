@@ -34,7 +34,21 @@ public class AccessService {
   }
 
   public User lockCurrent() {
-    return found(users.lockById(current().id));
+    var account = currentAccount();
+    User user = users.lockById(account.id())
+        .orElseThrow(() -> new AccessDeniedException("Account unavailable"));
+    if (user.role != account.role() || user.version() != account.tokenVersion()) {
+      throw new AccessDeniedException("Session is no longer valid");
+    }
+    return user;
+  }
+
+  public User lockCurrent(Role expectedRole) {
+    User user = lockCurrent();
+    if (user.role != expectedRole) {
+      throw new AccessDeniedException("Access denied");
+    }
+    return user;
   }
 
   public void teacher(User owner) {

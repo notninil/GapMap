@@ -52,6 +52,7 @@ class WorkflowIntegrationTest {
   @Autowired AuthService authService;
   @Autowired JdbcTemplate jdbc;
   @Autowired PasswordResetTokenRepository resets;
+  @Autowired com.csit321g1.thebackburners.gapmap.service.CatalogService catalog;
   @MockitoBean PasswordResetMail resetMail;
   @Autowired org.springframework.security.oauth2.jwt.JwtEncoder jwtEncoder;
   @Autowired org.springframework.security.crypto.password.PasswordEncoder passwords;
@@ -1466,7 +1467,7 @@ class WorkflowIntegrationTest {
     }
     long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
     jdbc.update("update users set role = 'STUDENT' where id = ?", teacherId);
-    mvc.perform(get(path).cookie(teacher)).andExpect(status().isBadRequest());
+    mvc.perform(get(path).cookie(teacher)).andExpect(status().isUnauthorized());
   }
 
   @Test
@@ -1667,8 +1668,13 @@ class WorkflowIntegrationTest {
     var roleChanged = registerSubmissionUser(Role.STUDENT);
     long changedId = getJson("/api/auth/me", roleChanged).get("id").asLong();
     jdbc.update("update users set role = 'TEACHER' where id = ?", changedId);
-    mvc.perform(get("/api/dashboards/student").cookie(roleChanged)).andExpect(status().isBadRequest());
-    mvc.perform(get("/api/progress").cookie(roleChanged)).andExpect(status().isBadRequest());
+    mvc.perform(get("/api/dashboards/student").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/progress").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/dashboards/teacher").cookie(roleChanged)).andExpect(status().isUnauthorized());
+    var refreshedSession = new Cookie(roleChanged.getName(),
+        authService.token(users.findById(changedId).orElseThrow()));
+    mvc.perform(get("/api/dashboards/teacher").cookie(refreshedSession)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/student").cookie(refreshedSession)).andExpect(status().isForbidden());
   }
 
   private long measureSelects(ThrowingRunnable action) throws Exception {
@@ -1701,7 +1707,7 @@ class WorkflowIntegrationTest {
   }
 
   @Test
-  void identityTracksDatabaseRoleWhileMethodAuthoritiesUseTheTokenRole() throws Exception {
+  void roleMismatchInvalidatesOutdatedJwtUntilUserReauthenticates() throws Exception {
     var teacher = registerSubmissionUser(Role.TEACHER);
     long room = masteryClassroom(teacher);
     createListAssessment(teacher, room, assessmentTopic(teacher), false, 1);
@@ -1709,11 +1715,228 @@ class WorkflowIntegrationTest {
     assertEquals("TEACHER", profile.get("role").asText());
     assertEquals(1, getJson("/api/assessments", teacher).size());
 
-    jdbc.update("update users set role = ? where id = ?", "STUDENT", profile.get("id").asLong());
-    assertEquals("STUDENT", getJson("/api/auth/me", teacher).get("role").asText());
-    assertTrue(getJson("/api/assessments", teacher).isEmpty());
-    mvc.perform(get("/api/dashboards/student").cookie(teacher)).andExpect(status().isForbidden());
-    mvc.perform(get("/api/dashboards/teacher").cookie(teacher)).andExpect(status().isOk());
+    long teacherId = profile.get("id").asLong();
+    jdbc.update("update users set role = ? where id = ?", "STUDENT", teacherId);
+    mvc.perform(get("/api/auth/me").cookie(teacher)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(teacher)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/dashboards/student").cookie(teacher)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/dashboards/teacher").cookie(teacher)).andExpect(status().isUnauthorized());
+
+    var reauthenticated = new Cookie(teacher.getName(),
+        authService.token(users.findById(teacherId).orElseThrow()));
+    assertEquals("STUDENT", getJson("/api/auth/me", reauthenticated).get("role").asText());
+    assertTrue(getJson("/api/assessments", reauthenticated).isEmpty());
+    mvc.perform(get("/api/dashboards/student").cookie(reauthenticated)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/teacher").cookie(reauthenticated)).andExpect(status().isForbidden());
+  }
+
+  @Test
+  void roleDowngradeAndPromotionPreventUnauthorizedReadsAndMutations() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var enrolledStudent = registerSubmissionUser(Role.STUDENT);
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    long enrolledId = getJson("/api/auth/me", enrolledStudent).get("id").asLong();
+    long room = masteryClassroom(teacher, enrolledStudent);
+    long topic = assessmentTopic(teacher);
+    var quiz = masteryQuiz(teacher, room, List.of(topic));
+    long quizId = quiz.get("id").asLong();
+    String joinCode = getJson("/api/classes", teacher).get(0).get("joinCode").asText();
+
+    long classCountBefore = jdbc.queryForObject("select count(*) from class_rooms", Long.class);
+    long topicCountBefore = jdbc.queryForObject("select count(*) from topics", Long.class);
+    long assessmentCountBefore = jdbc.queryForObject("select count(*) from assessments", Long.class);
+    long materialCountBefore = jdbc.queryForObject("select count(*) from learning_materials", Long.class);
+    long enrollmentCountBefore = jdbc.queryForObject("select count(*) from enrollments", Long.class);
+    long attemptCountBefore = attempts.count();
+
+    // Downgrade teacher -> STUDENT: stale TEACHER JWT must fail all teacher reads & mutations with 401.
+    jdbc.update("update users set role = 'STUDENT' where id = ?", teacherId);
+    for (String path : List.of("/api/dashboards/teacher", "/api/students/" + enrolledId + "/report")) {
+      mvc.perform(get(path).cookie(teacher)).andExpect(status().isUnauthorized());
+    }
+    assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Blocked class"), 401);
+    assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "Blocked topic", "prerequisiteIds", List.of()), 401);
+    assessmentRequest(put("/api/topics/" + topic), teacher,
+        Map.of("name", "Blocked edit", "prerequisiteIds", List.of()), 401);
+    assessmentRequest(post("/api/assessments"), teacher, Map.of(
+        "title", "Blocked quiz", "classRoomId", room, "miniQuiz", true, "topicId", topic,
+        "published", true, "questions", List.of(assessmentQuestion(topic, "EASY"))), 401);
+    assessmentRequest(delete("/api/assessments/" + quizId), teacher, null, 401);
+    assessmentRequest(post("/api/materials"), teacher,
+        Map.of("topicId", topic, "title", "Blocked", "type", "LESSON", "urlOrContent", "Notes"), 401);
+
+    // Promote student -> TEACHER: stale STUDENT JWT must not access student or teacher endpoints.
+    jdbc.update("update users set role = 'TEACHER' where id = ?", studentId);
+    for (String path : List.of("/api/dashboards/student", "/api/progress", "/api/dashboards/teacher")) {
+      mvc.perform(get(path).cookie(student)).andExpect(status().isUnauthorized());
+    }
+    assessmentRequest(post("/api/classes/join"), student, Map.of("code", joinCode), 401);
+    assessmentRequest(post("/api/classes"), student, Map.of("name", "Blocked promotion class"), 401);
+    assessmentRequest(post("/api/topics"), student,
+        Map.of("name", "Blocked promotion topic", "prerequisiteIds", List.of()), 401);
+    assessmentRequest(post("/api/attempts"), student, Map.of(
+        "assessmentId", quizId, "submissionKey", UUID.randomUUID().toString(),
+        "answers", List.of(Map.of(
+            "questionId", quiz.at("/questions/0/id").asLong(),
+            "optionId", quiz.at("/questions/0/options/0/id").asLong(),
+            "confidence", "VERY_SURE"))), 401);
+
+    assertEquals(classCountBefore, jdbc.queryForObject("select count(*) from class_rooms", Long.class));
+    assertEquals(topicCountBefore, jdbc.queryForObject("select count(*) from topics", Long.class));
+    assertEquals(assessmentCountBefore, jdbc.queryForObject("select count(*) from assessments", Long.class));
+    assertEquals(materialCountBefore, jdbc.queryForObject("select count(*) from learning_materials", Long.class));
+    assertEquals(enrollmentCountBefore, jdbc.queryForObject("select count(*) from enrollments", Long.class));
+    assertEquals(attemptCountBefore, attempts.count());
+
+    // Re-authenticating grants only the new database role's permissions.
+    var promotedSession = new Cookie(student.getName(),
+        authService.token(users.findById(studentId).orElseThrow()));
+    mvc.perform(get("/api/dashboards/teacher").cookie(promotedSession)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/student").cookie(promotedSession)).andExpect(status().isForbidden());
+    assessmentRequest(post("/api/classes"), promotedSession, Map.of("name", "Promoted Teacher Class"), 200);
+    assessmentRequest(post("/api/classes/join"), promotedSession, Map.of("code", joinCode), 403);
+
+    var downgradedSession = new Cookie(teacher.getName(),
+        authService.token(users.findById(teacherId).orElseThrow()));
+    mvc.perform(get("/api/dashboards/student").cookie(downgradedSession)).andExpect(status().isOk());
+    mvc.perform(get("/api/dashboards/teacher").cookie(downgradedSession)).andExpect(status().isForbidden());
+    assessmentRequest(post("/api/classes"), downgradedSession, Map.of("name", "Still Forbidden"), 403);
+  }
+
+  @Test
+  void missingMalformedAndUnknownRoleClaimsAreRejectedBeforeControllers() throws Exception {
+    var student = registerSubmissionUser(Role.STUDENT);
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long studentId = getJson("/api/auth/me", student).get("id").asLong();
+    long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+    Instant now = Instant.now();
+
+    var invalidRoleTokens = new ArrayList<Cookie>();
+    for (Object badRole : Arrays.asList(null, "", "ADMIN", "student", "TEACHER", 123, List.of("STUDENT"))) {
+      var claims = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+          .subject(String.valueOf(studentId))
+          .issuedAt(now)
+          .expiresAt(now.plusSeconds(3600))
+          .claim("tv", 0);
+      if (badRole != null) {
+        claims.claim("role", badRole);
+      }
+      String jwt = jwtEncoder.encode(
+          org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+              org.springframework.security.oauth2.jwt.JwsHeader.with(
+                  org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),
+              claims.build())).getTokenValue();
+      invalidRoleTokens.add(new Cookie(student.getName(), jwt));
+    }
+    String mismatchedTeacher = jwtEncoder.encode(
+        org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+            org.springframework.security.oauth2.jwt.JwsHeader.with(
+                org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),
+            org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+                .subject(String.valueOf(teacherId))
+                .issuedAt(now)
+                .expiresAt(now.plusSeconds(3600))
+                .claim("role", "STUDENT")
+                .claim("tv", 0)
+                .build())).getTokenValue();
+    invalidRoleTokens.add(new Cookie(teacher.getName(), mismatchedTeacher));
+
+    for (String invalidClaim : List.of("expiration", "missingVersion", "overflowedVersion",
+        "fractionalVersion", "stringVersion")) {
+      var claims = org.springframework.security.oauth2.jwt.JwtClaimsSet.builder()
+          .subject(String.valueOf(studentId)).issuedAt(now).claim("role", "STUDENT");
+      if (!invalidClaim.equals("expiration")) claims.expiresAt(now.plusSeconds(3600));
+      switch (invalidClaim) {
+        case "expiration" -> claims.claim("tv", 0);
+        case "overflowedVersion" -> claims.claim("tv", 4_294_967_296L);
+        case "fractionalVersion" -> claims.claim("tv", 0.5);
+        case "stringVersion" -> claims.claim("tv", "0");
+        default -> { }
+      }
+      String jwt = jwtEncoder.encode(org.springframework.security.oauth2.jwt.JwtEncoderParameters.from(
+          org.springframework.security.oauth2.jwt.JwsHeader.with(
+              org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256).build(),
+          claims.build())).getTokenValue();
+      invalidRoleTokens.add(new Cookie(student.getName(), jwt));
+    }
+
+    long classesBefore = jdbc.queryForObject("select count(*) from class_rooms", Long.class);
+    for (Cookie badCookie : invalidRoleTokens) {
+      for (String path : List.of("/api/auth/me", "/api/assessments",
+          "/api/dashboards/student", "/api/dashboards/teacher")) {
+        mvc.perform(get(path).cookie(badCookie)).andExpect(status().isUnauthorized());
+      }
+      assessmentRequest(post("/api/classes"), badCookie, Map.of("name", "Should fail"), 401);
+    }
+    assertEquals(classesBefore, jdbc.queryForObject("select count(*) from class_rooms", Long.class));
+  }
+
+  @Test
+  void mutationLockRevalidatesAnAlreadyAuthenticatedRequestAfterACommittedChange() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var profile = getJson("/api/auth/me", teacher);
+    long id = profile.get("id").asLong();
+    var identity = new com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount(
+        id, profile.get("name").asText(), profile.get("email").asText(), Role.TEACHER, 0);
+    var context = org.springframework.security.core.context.SecurityContextHolder.createEmptyContext();
+    context.setAuthentication(org.springframework.security.authentication.UsernamePasswordAuthenticationToken
+        .authenticated(identity, null, identity.getAuthorities()));
+    var input = new com.csit321g1.thebackburners.gapmap.dto.Dtos.ClassInput("Blocked in-flight write");
+    long before = jdbc.queryForObject(
+        "select count(*) from class_rooms where teacher_id = ?", Long.class, id);
+    try {
+      org.springframework.security.core.context.SecurityContextHolder.setContext(context);
+      jdbc.update("update users set role = 'STUDENT' where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> catalog.createClass(input));
+      jdbc.update("update users set role = 'TEACHER', token_version = 1 where id = ?", id);
+      assertThrows(org.springframework.security.access.AccessDeniedException.class,
+          () -> catalog.createClass(input));
+    } finally {
+      org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+    assertEquals(before, jdbc.queryForObject(
+        "select count(*) from class_rooms where teacher_id = ?", Long.class, id));
+  }
+
+  @Test
+  void concurrentRoleDowngradePreventsPostCommitMutations() throws Exception {
+    for (int round = 0; round < 5; round++) {
+      var teacher = registerSubmissionUser(Role.TEACHER);
+      long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
+      var barrier = new java.util.concurrent.CyclicBarrier(2);
+      var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+      try {
+        var downgrade = pool.submit(() -> {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          jdbc.update("update users set role = 'STUDENT' where id = ?", teacherId);
+          return null;
+        });
+        var createAttempt = pool.submit(() -> {
+          barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          return mvc.perform(post("/api/classes")
+                  .cookie(teacher)
+                  .header("Origin", origin)
+                  .contentType("application/json")
+                  .content("{\"name\":\"Concurrent Class\"}"))
+              .andReturn()
+              .getResponse()
+              .getStatus();
+        });
+        downgrade.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        int status = createAttempt.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertTrue(status == 200 || status == 401 || status == 403,
+            "Unexpected concurrent status: " + status);
+        // After the downgrade has committed, every subsequent request with the old JWT must return 401.
+        assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Post-downgrade"), 401);
+        mvc.perform(get("/api/dashboards/teacher").cookie(teacher)).andExpect(status().isUnauthorized());
+      } finally {
+        pool.shutdownNow();
+      }
+    }
   }
 
   @Test
