@@ -141,7 +141,8 @@ function Shell() {
         </div>
         <ErrorBox error={error} />
       </aside>
-      <div className="workspace">
+      <div className={overview ? "workspace overview-workspace" : "workspace"}>
+        {overview && <AuthCodeOrbit workspace />}
         <div className="topbar">
           <div>
             <button
@@ -166,8 +167,8 @@ function Shell() {
             </span>
           </div>
         </div>
-        <main className={overview ? "content overview-content" : "content"}>
-          <AuthCodeOrbit workspace />
+        <main className="content">
+          {!overview && <AuthCodeOrbit workspace />}
           <Outlet />
         </main>
         <footer>

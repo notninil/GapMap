@@ -318,9 +318,9 @@ export function Materials() {
         </section>
         <Load state={state}>
           {(data) => (
-            <div>
-              {data.length ? (
-                data.map((m) => (
+            data.length ? (
+              <CardScroll label="Learning materials" className="materials-list">
+                {data.map((m) => (
                   <article className="card material-card" key={m.id}>
                     <div className="row">
                       <Badge value={m.type} />
@@ -355,11 +355,11 @@ export function Materials() {
                       </button>
                     </div>
                   </article>
-                ))
-              ) : (
-                <Empty title="Add your first resource" />
-              )}
-            </div>
+                ))}
+              </CardScroll>
+            ) : (
+              <Empty title="Add your first resource" />
+            )
           )}
         </Load>
       </div>
