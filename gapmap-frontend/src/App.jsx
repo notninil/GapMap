@@ -6,6 +6,7 @@ import {
   NavLink,
   Outlet,
   Link,
+  useMatch,
 } from "react-router-dom";
 import {
   Waypoints,
@@ -25,6 +26,8 @@ import { api, errorMessage, clearDrafts } from "./api/client";
 import { AuthContext, useAuth } from "./auth";
 import { AuthRoutes, Login, Register, ForgotPassword, ResetPassword } from "./pages/Auth";
 import { ErrorBox } from "./components/UI";
+import AuthCodeOrbit from "./components/AuthCodeOrbit";
+import SidebarNote from "./components/SidebarNote";
 import Settings from "./pages/Settings";
 import ThemeToggle from "./components/ThemeToggle";
 import {
@@ -48,6 +51,7 @@ function Protected({ role }) {
 }
 function Shell() {
   const { user, setUser } = useAuth();
+  const overview = useMatch("/");
   const [open, setOpen] = useState(false),
     [error, setError] = useState("");
   const teacher = user.role === "TEACHER";
@@ -113,19 +117,7 @@ function Shell() {
             </NavLink>
           ))}
         </nav>
-        <div className="sidebar-note">
-          <span className="tiny-star">✦</span>
-          <h3>
-            {teacher
-              ? "Make every insight count."
-              : "Small steps. Real progress."}
-          </h3>
-          <p>
-            {teacher
-              ? "Turn classroom patterns into meaningful support."
-              : "A little practice today makes tomorrow a little easier."}
-          </p>
-        </div>
+        <SidebarNote teacher={teacher} />
         <div className="profile">
           <div className="avatar">
             {user.name
@@ -173,7 +165,8 @@ function Shell() {
             </span>
           </div>
         </div>
-        <main className="content">
+        <main className={overview ? "content overview-content" : "content"}>
+          <AuthCodeOrbit workspace />
           <Outlet />
         </main>
         <footer>

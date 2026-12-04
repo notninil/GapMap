@@ -17,6 +17,30 @@ const colors = [
   "#6366f1",
   "#64748b",
 ];
+
+function topicColor(index) {
+  return colors[index % colors.length];
+}
+
+function ProgressLegend({ topics }) {
+  return (
+    <div className="progress-legend" role="region" aria-label="Chart topics" tabIndex={0}>
+      <ul>
+        {topics.map((topic, index) => (
+          <li key={topic.topicId}>
+            <span
+              className="progress-legend-marker"
+              style={{ backgroundColor: topicColor(index) }}
+              aria-hidden="true"
+            />
+            <span>{topic.topic}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export default function ProgressChart({
   attempts = [],
   topics = [],
@@ -62,13 +86,18 @@ export default function ProgressChart({
               color: "var(--ink)",
             }}
           />
-          <Legend iconType="circle" wrapperStyle={{ fontSize: 11 }} />
+          {topics.length > 0 && (
+            <Legend
+              content={<ProgressLegend topics={topics} />}
+              wrapperStyle={{ left: 0, width: "100%" }}
+            />
+          )}
           {topics.map((t, i) => (
             <Line
               key={t.topicId}
               type="monotone"
               dataKey={t.topic}
-              stroke={colors[i % colors.length]}
+              stroke={topicColor(i)}
               strokeWidth={2.5}
               dot={{ r: 3 }}
               connectNulls={false}

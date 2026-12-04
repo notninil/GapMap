@@ -97,14 +97,57 @@ export function Badge({ value }) {
     </span>
   );
 }
-export function Metric({ title, value, note, icon: Icon }) {
+function CountUp({ value }) {
+  const [progress, setProgress] = useState(() =>
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0,
+  );
+
+  useEffect(() => {
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (motion.matches) return;
+
+    let frame;
+    const start = performance.now();
+    function tick(now) {
+      const elapsed = Math.min((now - start) / 1100, 1);
+      setProgress(1 - (1 - elapsed) ** 3);
+      if (elapsed < 1) frame = requestAnimationFrame(tick);
+    }
+    function finishOnReducedMotion() {
+      if (motion.matches) {
+        cancelAnimationFrame(frame);
+        setProgress(1);
+      }
+    }
+    frame = requestAnimationFrame(tick);
+    motion.addEventListener("change", finishOnReducedMotion);
+    return () => {
+      cancelAnimationFrame(frame);
+      motion.removeEventListener("change", finishOnReducedMotion);
+    };
+  }, []);
+
+  const display = value.replace(/-?\d+/g, (number) => Math.round(Number(number) * progress));
+  return (
+    <>
+      <span className="sr-only">{value}</span>
+      <span className="metric-count" aria-hidden="true">
+        <span>{value}</span>
+        <span>{display}</span>
+      </span>
+    </>
+  );
+}
+
+export function Metric({ title, value, note, icon: Icon, countUp = false }) {
+  const text = String(value);
   return (
     <div className="metric">
       <div className="metric-label">
         {title}
         {Icon && <Icon size={18} />}
       </div>
-      <strong>{value}</strong>
+      <strong>{countUp && /[1-9]/.test(text) ? <CountUp value={text} /> : value}</strong>
       <small>{note}</small>
     </div>
   );
@@ -142,6 +185,14 @@ export function ProgressChart(props) {
     </Suspense>
   );
 }
+export function CardScroll({ label, className = "", children }) {
+  return (
+    <div className={`card-scroll ${className}`.trim()} role="region" aria-label={label} tabIndex={0}>
+      {children}
+    </div>
+  );
+}
+
 export function RecentAttempts({ attempts = [] }) {
   return attempts.length ? (
     <div className="table-wrap">

@@ -1,6 +1,6 @@
 import { useId } from "react";
 
-const rings = [
+const authRings = [
   {
     name: "outer",
     radius: 170,
@@ -78,11 +78,41 @@ const marks = Array.from({ length: 24 }, (_, index) => ({
   end: index % 3 === 0 ? 12 : 9,
 }));
 
-export default function AuthCodeOrbit() {
+const workspaceRings = [
+  {
+    name: "learn",
+    radius: 160,
+    fontSize: 11,
+    coverage: 0.92,
+    duration: 62,
+    text: "LEARN  ·  GROW  ·  EXPLORE  ·  DISCOVER  ·  LEARN  ·  GROW  ·  EXPLORE  ·  DISCOVER",
+  },
+  {
+    name: "practice",
+    radius: 127,
+    fontSize: 10,
+    coverage: 0.86,
+    duration: 51,
+    accent: true,
+    reverse: true,
+    text: "PRACTICE  ·  IMPROVE  ·  THINK  ·  CREATE  ·  PROGRESS  ·  PRACTICE  ·  IMPROVE",
+  },
+  {
+    name: "progress",
+    radius: 94,
+    fontSize: 9,
+    coverage: 0.84,
+    duration: 43,
+    text: "THINK  ·  CREATE  ·  DISCOVER  ·  GROW  ·  PROGRESS",
+  },
+];
+
+export default function AuthCodeOrbit({ workspace = false }) {
   const id = useId();
+  const rings = workspace ? workspaceRings : authRings;
 
   return (
-    <div className="auth-code-orbit" aria-hidden="true">
+    <div className={workspace ? "auth-code-orbit workspace-orbit" : "auth-code-orbit"} aria-hidden="true">
       <svg viewBox="0 0 360 360" focusable="false">
         <defs>
           {rings.map(({ name, radius }) => (
@@ -93,19 +123,23 @@ export default function AuthCodeOrbit() {
             />
           ))}
         </defs>
-        <g className="auth-code-orbit__marks">
-          {marks.map(({ angle, end }) => (
+        {!workspace && (
+          <>
+            <g className="auth-code-orbit__marks">
+              {marks.map(({ angle, end }) => (
+                <path
+                  key={angle}
+                  d={`M180 5 V${end}`}
+                  transform={`rotate(${angle} 180 180)`}
+                />
+              ))}
+            </g>
             <path
-              key={angle}
-              d={`M180 5 V${end}`}
-              transform={`rotate(${angle} 180 180)`}
+              className="auth-code-orbit__guides"
+              d="M180 20 a160 160 0 0 1 139 80 M280 280 a141 141 0 0 1 -136 36 M180 99 a81 81 0 0 1 70 40 M139 222 a59 59 0 0 1 -10 -72"
             />
-          ))}
-        </g>
-        <path
-          className="auth-code-orbit__guides"
-          d="M180 20 a160 160 0 0 1 139 80 M280 280 a141 141 0 0 1 -136 36 M180 99 a81 81 0 0 1 70 40 M139 222 a59 59 0 0 1 -10 -72"
-        />
+          </>
+        )}
         {rings.map(({ name, radius, fontSize, coverage, duration, accent, reverse, text }) => (
           <text
             key={name}
