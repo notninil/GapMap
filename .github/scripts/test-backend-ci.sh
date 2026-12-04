@@ -8,42 +8,20 @@ java -version
 mvn -version
 log=$(mktemp "${RUNNER_TEMP:?}/gapmap-maven.XXXXXX")
 trap 'rm -f -- "$log"' EXIT
+reporter=$(dirname -- "${BASH_SOURCE[0]}")/maven-ci-report.py
 
 run_suite() {
-  local expected=$1 status=0
-  shift
+  local suite=$1 expected=$2 postgres_tests=$3 status=0
+  shift 3
+  printf 'Running %s (%s expected tests)\n' "$suite" "$expected"
+  # A launch or model failure can occur before Maven's clean goal runs.
+  rm -f -- target/surefire-reports/TEST-*.xml
   # Pass no inherited Spring, database, email, or Testcontainers Docker-host settings.
   env -i "HOME=$HOME" "PATH=$PATH" "JAVA_HOME=$JAVA_HOME" CI=true \
     TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1 \
-    mvn -B -ntp "$@" clean test >"$log" 2>&1 || status=$?
-  python3 - "$expected" "$status" <<'PY'
-import glob
-import sys
-import xml.etree.ElementTree as ET
-
-expected, status = map(int, sys.argv[1:])
-counts = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
-postgres_tests = 0
-for filename in sorted(glob.glob('target/surefire-reports/TEST-*.xml')):
-    suite = ET.parse(filename).getroot()
-    name = suite.attrib['name'].rsplit('.', 1)[-1]
-    totals = {key: int(suite.attrib[key]) for key in counts}
-    for key, value in totals.items():
-        counts[key] += value
-    if name == 'PostgreSqlWorkflowTest':
-        postgres_tests = totals['tests']
-    print(name, totals)
-    for case in suite.findall('testcase'):
-        if case.find('failure') is not None or case.find('error') is not None:
-            print(f"  Failed: {case.attrib['name']}")
-print('Totals:', counts)
-if status:
-    print(f'Maven exited with status {status}. Raw test output is kept out of the public log.')
-if (status or counts != dict(tests=expected, failures=0, errors=0, skipped=0)
-        or postgres_tests != (37 if expected == 98 else 0)):
-    sys.exit(1)
-PY
+    mvn -B -ntp -e -Dstyle.color=never "$@" clean test >"$log" 2>&1 || status=$?
+  python3 "$reporter" "$log" "$status" "$expected" "$postgres_tests"
 }
 
-run_suite 61
-run_suite 98 -Ppostgres-tests
+run_suite standard 61 0
+run_suite postgres-tests 98 37 -Ppostgres-tests
