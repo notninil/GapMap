@@ -1,0 +1,51 @@
+name: gapmap-production
+
+services:
+  backend:
+    build: ./gapmap-backend
+    image: "gapmap-backend:${GAPMAP_IMAGE_TAG:-production}"
+    environment:
+      SPRING_PROFILES_ACTIVE: supabase
+      PORT: "8080"
+      SERVER_FORWARD_HEADERS_STRATEGY: "none"
+      SUPABASE_DB_URL: "${SUPABASE_DB_URL:?Set the verified PostgreSQL JDBC URL}"
+      SUPABASE_DB_USER: "${SUPABASE_DB_USER:?Set the Supabase runtime login}"
+      SUPABASE_DB_PASSWORD: "${SUPABASE_DB_PASSWORD:?Set the Supabase runtime password}"
+      JWT_SECRET: "${JWT_SECRET:?Set the JWT signing secret}"
+      TEACHER_INVITE_CODE: "${TEACHER_INVITE_CODE:?Set the teacher invitation code}"
+      FRONTEND_ORIGIN: "${FRONTEND_ORIGIN:?Set the canonical public HTTPS origin}"
+      SUPABASE_DB_POOL_SIZE: "${SUPABASE_DB_POOL_SIZE:-5}"
+      RESET_EMAIL_API_KEY: "${RESET_EMAIL_API_KEY:-}"
+      RESET_EMAIL_FROM: "${RESET_EMAIL_FROM:-}"
+      RESET_TOKEN_MINUTES: "${RESET_TOKEN_MINUTES:-30}"
+    volumes:
+      - type: bind
+        source: "${SUPABASE_DB_CA_FILE:?Set the absolute path to the database CA file}"
+        target: /run/gapmap/db-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    restart: unless-stopped
+
+  frontend:
+    build: ./gapmap-frontend
+    image: "gapmap-frontend:${GAPMAP_IMAGE_TAG:-production}"
+    ports:
+      - "127.0.0.1:${GAPMAP_HTTP_PORT:-8081}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ && wget -q -O /dev/null http://127.0.0.1/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped

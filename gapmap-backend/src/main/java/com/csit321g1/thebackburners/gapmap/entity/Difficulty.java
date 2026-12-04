@@ -1,7 +1,7 @@
 package com.csit321g1.thebackburners.gapmap.entity;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 public enum Difficulty {
   EASY,
@@ -13,6 +13,6 @@ public enum Difficulty {
     if (!value.isTextual()) {
       throw new IllegalArgumentException("Difficulty must be EASY, MEDIUM, or HARD");
     }
-    return valueOf(value.textValue().trim());
+    return valueOf(value.stringValue().trim());
   }
 }

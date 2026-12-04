@@ -8,6 +8,8 @@ import java.util.*;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.*;
+import org.springframework.core.env.Environment;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -75,7 +77,7 @@ public class SecurityConfig {
   }
 
   @Bean
-  SecurityFilterChain security(HttpSecurity h) throws Exception {
+  SecurityFilterChain security(HttpSecurity h, Environment environment) throws Exception {
     var authorities = new JwtGrantedAuthoritiesConverter();
     authorities.setAuthoritiesClaimName("role");
     authorities.setAuthorityPrefix("ROLE_");
@@ -103,8 +105,14 @@ public class SecurityConfig {
         },
         UsernamePasswordAuthenticationFilter.class);
     h.authorizeHttpRequests(
-        a ->
-            a.requestMatchers(
+        a -> {
+          if (environment.matchesProfiles("render")) {
+            a.requestMatchers(HttpMethod.GET, RenderFrontendConfiguration.PAGES).permitAll()
+                .requestMatchers(HttpMethod.HEAD, RenderFrontendConfiguration.PAGES).permitAll()
+                .requestMatchers(HttpMethod.GET, RenderFrontendConfiguration.ASSETS).permitAll()
+                .requestMatchers(HttpMethod.HEAD, RenderFrontendConfiguration.ASSETS).permitAll();
+          }
+          a.requestMatchers(
                     "/api/auth/login",
                     "/api/auth/register",
                     "/api/auth/demo",
@@ -114,7 +122,8 @@ public class SecurityConfig {
                     "/api/health")
                 .permitAll()
                 .anyRequest()
-                .authenticated());
+                .authenticated();
+        });
     h.oauth2ResourceServer(
         o ->
             o.bearerTokenResolver(

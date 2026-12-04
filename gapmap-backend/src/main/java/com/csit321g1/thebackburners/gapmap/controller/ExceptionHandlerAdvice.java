@@ -6,6 +6,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice
 public class ExceptionHandlerAdvice {
@@ -48,6 +49,13 @@ public class ExceptionHandlerAdvice {
   })
   ResponseEntity<?> malformed(Exception e) {
     return ResponseEntity.badRequest().body(Map.of("message", "Invalid request format"));
+  }
+
+  @ExceptionHandler(NoResourceFoundException.class)
+  ResponseEntity<?> missingResource() {
+    return ResponseEntity.status(HttpStatus.NOT_FOUND)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(Map.of("message", "Not found"));
   }
 
   @ExceptionHandler(Exception.class)
