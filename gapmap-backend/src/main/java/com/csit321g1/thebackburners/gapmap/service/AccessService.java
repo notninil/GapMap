@@ -1,5 +1,6 @@
 package com.csit321g1.thebackburners.gapmap.service;
 
+import com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -21,6 +22,15 @@ public class AccessService {
     return users
         .findById(Long.valueOf(SecurityContextHolder.getContext().getAuthentication().getName()))
         .orElseThrow(() -> new AccessDeniedException("Account unavailable"));
+  }
+
+  public AuthenticatedAccount currentAccount() {
+    var authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication != null && authentication.isAuthenticated()
+        && authentication.getPrincipal() instanceof AuthenticatedAccount account) {
+      return account;
+    }
+    throw new AccessDeniedException("Account unavailable");
   }
 
   public User lockCurrent() {

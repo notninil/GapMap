@@ -1371,7 +1371,7 @@ class WorkflowIntegrationTest {
   }
 
   @Test
-  void assessmentListUsesThreeSelectsForBothRolesAtEveryFixtureSize() throws Exception {
+  void identityAndAssessmentListUseBoundedSelectsForBothRoles() throws Exception {
     var teacher = registerSubmissionUser(Role.TEACHER);
     var student = registerSubmissionUser(Role.STUDENT);
     long teacherId = getJson("/api/auth/me", teacher).get("id").asLong();
@@ -1386,6 +1386,11 @@ class WorkflowIntegrationTest {
     logger.addAppender(appender);
     logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
     try {
+      for (var caller : List.of(student, teacher)) {
+        appender.list.clear();
+        assertTrue(getJson("/api/auth/me", caller).get("id").isIntegralNumber());
+        assertEquals(1, selectCount(appender.list), "Profile SELECT count");
+      }
       int inserted = 0;
       for (int size : List.of(7, 25, 100)) {
         while (inserted < size) {
@@ -1400,11 +1405,7 @@ class WorkflowIntegrationTest {
         for (var caller : List.of(student, teacher)) {
           appender.list.clear();
           assertEquals(size, getJson("/api/assessments", caller).size());
-          long selects = appender.list.stream()
-              .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
-              .filter(sql -> sql.stripLeading().toLowerCase(Locale.ROOT).startsWith("select "))
-              .count();
-          assertEquals(3, selects, "SELECT count with " + size + " assessments");
+          assertEquals(2, selectCount(appender.list), "SELECT count with " + size + " assessments");
         }
       }
     } finally {
@@ -1412,6 +1413,87 @@ class WorkflowIntegrationTest {
       logger.setLevel(previousLevel);
       appender.stop();
     }
+  }
+
+  private static long selectCount(List<ch.qos.logback.classic.spi.ILoggingEvent> events) {
+    return events.stream()
+        .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+        .filter(sql -> sql.stripLeading().toLowerCase(Locale.ROOT).startsWith("select "))
+        .count();
+  }
+
+  @Test
+  void identityTracksDatabaseRoleWhileMethodAuthoritiesUseTheTokenRole() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    long room = masteryClassroom(teacher);
+    createListAssessment(teacher, room, assessmentTopic(teacher), false, 1);
+    var profile = getJson("/api/auth/me", teacher);
+    assertEquals("TEACHER", profile.get("role").asText());
+    assertEquals(1, getJson("/api/assessments", teacher).size());
+
+    jdbc.update("update users set role = ? where id = ?", "STUDENT", profile.get("id").asLong());
+    assertEquals("STUDENT", getJson("/api/auth/me", teacher).get("role").asText());
+    assertTrue(getJson("/api/assessments", teacher).isEmpty());
+    mvc.perform(get("/api/dashboards/student").cookie(teacher)).andExpect(status().isForbidden());
+    mvc.perform(get("/api/dashboards/teacher").cookie(teacher)).andExpect(status().isOk());
+  }
+
+  @Test
+  void missingAccountAndTamperedSignatureAreRejectedBeforeIdentityReuse() throws Exception {
+    var student = registerSubmissionUser(Role.STUDENT);
+    long id = getJson("/api/auth/me", student).get("id").asLong();
+    String token = student.getValue();
+    int signatureStart = token.lastIndexOf('.') + 1;
+    char replacement = token.charAt(signatureStart) == 'A' ? 'B' : 'A';
+    var tampered = new Cookie(student.getName(),
+        token.substring(0, signatureStart) + replacement + token.substring(signatureStart + 1));
+    var nonexistent = new User();
+    nonexistent.id = Long.MAX_VALUE;
+    nonexistent.role = Role.STUDENT;
+    var missing = new Cookie(student.getName(), authService.token(nonexistent));
+    mvc.perform(get("/api/auth/me").cookie(tampered)).andExpect(status().isUnauthorized());
+    mvc.perform(get("/api/assessments").cookie(tampered)).andExpect(status().isUnauthorized());
+    jdbc.update("delete from users where id = ?", id);
+    for (var rejected : List.of(missing, student)) {
+      mvc.perform(get("/api/auth/me").cookie(rejected)).andExpect(status().isUnauthorized());
+      mvc.perform(get("/api/assessments").cookie(rejected)).andExpect(status().isUnauthorized());
+    }
+  }
+
+  @Test
+  void concurrentRequestsKeepEachIdentityIsolatedAndClearTheSecurityContext() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    long room = masteryClassroom(teacher);
+    createListAssessment(teacher, room, assessmentTopic(teacher), false, 1);
+    var teacherProfile = getJson("/api/auth/me", teacher);
+    var studentProfile = getJson("/api/auth/me", student);
+    assertNotEquals(teacherProfile.get("id"), studentProfile.get("id"));
+    var barrier = new java.util.concurrent.CyclicBarrier(2);
+    var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    try {
+      var teacherRequest = pool.submit(
+          () -> assertRequestIdentity(teacher, teacherProfile, 1, barrier));
+      var studentRequest = pool.submit(
+          () -> assertRequestIdentity(student, studentProfile, 0, barrier));
+      teacherRequest.get(20, java.util.concurrent.TimeUnit.SECONDS);
+      studentRequest.get(20, java.util.concurrent.TimeUnit.SECONDS);
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
+  private Void assertRequestIdentity(Cookie caller, JsonNode profile, int assessmentCount,
+      java.util.concurrent.CyclicBarrier barrier) throws Exception {
+    for (int i = 0; i < 5; i++) {
+      barrier.await(10, java.util.concurrent.TimeUnit.SECONDS);
+      assertEquals(profile, getJson("/api/auth/me", caller));
+      assertEquals(assessmentCount, getJson("/api/assessments", caller).size());
+      assertNull(org.springframework.security.core.context.SecurityContextHolder.getContext()
+          .getAuthentication());
+      mvc.perform(get("/api/auth/me")).andExpect(status().isUnauthorized());
+    }
+    return null;
   }
 
   private boolean assessmentListed(Cookie caller, long id) throws Exception {

@@ -1,5 +1,6 @@
 package com.csit321g1.thebackburners.gapmap.config;
 
+import com.csit321g1.thebackburners.gapmap.repository.UserRepository;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
 import java.io.IOException;
@@ -17,6 +18,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
@@ -39,7 +41,7 @@ public class SecurityConfig {
   }
 
   @Bean
-  JwtDecoder decoder(com.csit321g1.thebackburners.gapmap.repository.UserRepository users) {
+  JwtDecoder decoder() {
     if (secret.length() < 32)
       throw new IllegalStateException("Set JWT_SECRET to at least 32 characters.");
     var d =
@@ -47,26 +49,25 @@ public class SecurityConfig {
                 new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
             .macAlgorithm(MacAlgorithm.HS256)
             .build();
-    // A token is valid only while its account exists and its version matches (password reset
-    // bumps the version, which ends all older sessions).
-    org.springframework.security.oauth2.core.OAuth2TokenValidator<Jwt> current =
-        jwt -> {
-          try {
-            var u = users.findById(Long.valueOf(jwt.getSubject()));
-            Object tv = jwt.getClaims().get("tv");
-            int claimed = tv instanceof Number n ? n.intValue() : 0;
-            if (u.isPresent() && u.get().version() == claimed)
-              return org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.success();
-          } catch (RuntimeException ignored) {
-          }
-          return org.springframework.security.oauth2.core.OAuth2TokenValidatorResult.failure(
-              new org.springframework.security.oauth2.core.OAuth2Error(
-                  "invalid_token", "Session is no longer valid", null));
-        };
-    d.setJwtValidator(
-        new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(
-            JwtValidators.createDefault(), current));
+    d.setJwtValidator(JwtValidators.createDefault());
     return d;
+  }
+
+  private static AuthenticatedAccount accountPrincipal(Jwt jwt, UserRepository users) {
+    // Spring Security invokes this after JWT verification and before authenticating the request.
+    // A password reset increments the account version and invalidates older tokens.
+    try {
+      var account = users.findById(Long.valueOf(jwt.getSubject()));
+      Object version = jwt.getClaims().get("tv");
+      int claimed = version instanceof Number n ? n.intValue() : 0;
+      if (account.isPresent() && account.get().version() == claimed) {
+        var user = account.get();
+        return new AuthenticatedAccount(user.id, user.name, user.email, user.role);
+      }
+    } catch (RuntimeException ignored) {
+      // Preserve the existing authentication failure for malformed IDs and failed account reads.
+    }
+    throw new InvalidBearerTokenException("Session is no longer valid");
   }
 
   @Bean
@@ -77,12 +78,14 @@ public class SecurityConfig {
   }
 
   @Bean
-  SecurityFilterChain security(HttpSecurity h, Environment environment) throws Exception {
+  SecurityFilterChain security(HttpSecurity h, Environment environment, UserRepository users)
+      throws Exception {
     var authorities = new JwtGrantedAuthoritiesConverter();
     authorities.setAuthoritiesClaimName("role");
     authorities.setAuthorityPrefix("ROLE_");
     var converter = new JwtAuthenticationConverter();
     converter.setJwtGrantedAuthoritiesConverter(authorities);
+    converter.setJwtPrincipalConverter(jwt -> accountPrincipal(jwt, users));
     h.cors(c -> c.configurationSource(cors()))
         .csrf(c -> c.disable())
         .sessionManagement(c -> c.sessionCreationPolicy(SessionCreationPolicy.STATELESS));

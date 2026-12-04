@@ -124,10 +124,10 @@ public class CatalogService {
   }
 
   public List<AssessmentView> assessments() {
-    var u = access.current();
-    var summaries = u.role == Role.TEACHER
-        ? assessments.listForTeacher(u.id)
-        : assessments.listForStudent(u.id);
+    var account = access.currentAccount();
+    var summaries = account.role() == Role.TEACHER
+        ? assessments.listForTeacher(account.id())
+        : assessments.listForStudent(account.id());
     return summaries.stream()
         .map(a -> new AssessmentView(
             a.getId(),
