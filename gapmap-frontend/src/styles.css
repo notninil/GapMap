@@ -852,6 +852,7 @@ footer {
 .dashboard-grid {
   display: grid;
   grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.15fr);
+  align-items: start;
   gap: 26px;
 }
 .dashboard-grid.wide-left {
@@ -1027,6 +1028,9 @@ footer {
   .card-scroll--review {
     max-block-size: clamp(15rem, 58svh, 30rem);
   }
+}
+.overview-topic-list {
+  max-block-size: clamp(12rem, 38svh, 24rem);
 }
 table {
   width: 100%;
@@ -1731,6 +1735,21 @@ form .primary {
   border-radius: 12px;
   box-shadow: var(--sink-sm);
 }
+@media (min-width: 951px) {
+  .card-scroll.materials-list {
+    max-block-size: clamp(18rem, calc(100svh - 13rem), 54rem);
+    margin: -12px;
+    padding: 12px;
+  }
+}
+@media (max-width: 950px) {
+  .card-scroll.materials-list {
+    max-block-size: none;
+    overflow: visible;
+    margin: 0;
+    padding: 0;
+  }
+}
 .inline-form {
   display: flex;
   align-items: flex-end;
@@ -1882,15 +1901,25 @@ form .primary {
   font-size: 11.5px;
 }
 .study-path-topics {
-  justify-content: center;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
 }
 .study-path-topics > div {
-  flex: 0 1 11rem;
   min-width: 0;
   flex-direction: column;
   gap: 8px;
   text-align: center;
   overflow-wrap: anywhere;
+}
+@media (max-width: 1150px) {
+  .study-path-topics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 850px) {
+  .study-path-topics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 350px) {
+  .study-path-topics { grid-template-columns: minmax(0, 1fr); }
 }
 .study-path-topics strong {
   display: grid;
@@ -2027,59 +2056,119 @@ form .primary {
 .path-summary .score-pill {
   margin-left: auto;
 }
-.study-path {
-  max-width: 1000px;
+.journey-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--blue-ink) 45%, var(--sh-d)) var(--base);
 }
-.path-step {
+.journey-track {
+  --milestone-width: clamp(10rem, 18vw, 13rem);
+  --milestone-diameter: 60px;
+  --journey-rise: 34px;
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  margin: 0;
+  padding: 12px 8px;
+  list-style: none;
+}
+.journey-track li {
   position: relative;
-  padding-left: 60px;
+  flex: none;
+  width: var(--milestone-width);
 }
-.path-step::before {
-  content: "";
+.journey-track li:nth-child(even) {
+  padding-top: var(--journey-rise);
+}
+.journey-connector {
   position: absolute;
-  left: 17px;
-  top: 44px;
-  bottom: -8px;
-  width: 5px;
-  border-radius: 3px;
-  box-shadow: inset 1px 1px 2px var(--sh-d), inset -1px -1px 2px var(--sh-l);
+  top: calc(var(--milestone-diameter) / 2);
+  left: 50%;
+  width: 100%;
+  height: var(--journey-rise);
+  overflow: visible;
+  fill: none;
+  stroke: var(--blue-ink);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 5;
+  opacity: .5;
+  pointer-events: none;
 }
-.path-step:last-child::before {
-  display: none;
+.journey-milestone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 0 12px 8px;
+  border-radius: 12px;
+  color: var(--ink);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
-.path-number {
-  position: absolute;
-  left: 0;
-  top: 13px;
-  width: 40px;
-  height: 40px;
+.journey-node-ring {
+  display: grid;
+  place-items: center;
+  width: var(--milestone-diameter);
+  height: var(--milestone-diameter);
+  border: 2px solid var(--blue-ink);
   border-radius: 50%;
   background: var(--base);
   box-shadow: var(--raise-sm);
-  color: var(--ink);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  color: var(--blue-ink);
   font-family: var(--mono);
   font-weight: 700;
-  font-size: 13px;
 }
-.done .path-number {
-  background: radial-gradient(circle at 35% 30%, #34d399, var(--green));
-  color: #064e3b;
-  box-shadow:
-    var(--raise-sm),
-    0 0 16px rgba(16, 185, 129, 0.65);
+.journey-milestone[data-status="DONE"] .journey-node-ring {
+  border-color: var(--green);
+  color: var(--green-ink);
 }
-.path-step h2 {
-  margin: 18px 0;
-  font-size: 18px;
+.journey-milestone[data-status="PENDING"] .journey-node-ring {
+  border-color: var(--amber);
+  color: var(--amber-ink);
 }
-.badges {
+.journey-milestone[aria-expanded="true"] .journey-node-ring {
+  box-shadow: var(--sink-sm);
+}
+.journey-milestone strong {
+  font-size: 12px;
+}
+.journey-status {
+  color: var(--ink-2);
+  font: 10px/1.4 var(--mono);
+}
+.journey-details.card {
+  position: fixed;
+  z-index: 40;
+  width: min(27rem, calc(100vw - 24px));
+  margin: 0;
+  padding: clamp(14px, 2vw, 22px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--rim);
+}
+.journey-details-header {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
   align-items: center;
-  font-size: 10.5px;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+.journey-details-header .icon-button {
+  margin-left: auto;
+}
+.journey-details > .muted {
+  margin: 0 0 5px;
+  font-size: 12px;
+}
+.journey-details .why {
+  margin-top: 14px;
+}
+.journey-details .badge.misconception {
+  margin: 0;
+  padding: 6px 11px 6px 9px;
+  font-size: 10px;
 }
 .why {
   display: flex;
@@ -2730,32 +2819,6 @@ a.primary.full {
     font-size: 10.5px;
     padding: 12px;
   }
-  .path-step {
-    padding-left: 44px;
-  }
-  .path-number {
-    width: 32px;
-    height: 32px;
-    font-size: 11px;
-  }
-  .path-step::before {
-    left: 13px;
-    top: 36px;
-  }
-  .path-step .card {
-    padding: 17px;
-  }
-  .path-step h2 {
-    font-size: 16px;
-  }
-  .path-step .row {
-    align-items: flex-start;
-  }
-  .badges {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-  }
   .path-summary {
     padding: 18px;
     gap: 12px;
@@ -3020,13 +3083,26 @@ a.primary.full {
 .workspace-orbit .auth-code-orbit__ring {
   filter: none;
 }
-.overview-content .workspace-orbit > svg {
+.overview-workspace {
+  position: relative;
+  isolation: isolate;
+}
+.student-workspace .overview-workspace {
+  --overview-orbit-max: 560px;
+}
+.overview-workspace > .workspace-orbit {
+  --code-orbit-opacity: .22;
+  overflow: clip;
+}
+:root[data-theme="dark"] .overview-workspace > .workspace-orbit {
+  --code-orbit-opacity: .26;
+}
+.overview-workspace > .workspace-orbit > svg {
   top: auto;
+  right: 0;
   bottom: 0;
-  width: clamp(250px, 42vw, 580px);
-  max-width: 90%;
-  transform: translate(18%, 23%);
-  filter: drop-shadow(0 0 4px var(--code-orbit-cyan));
+  width: clamp(225px, 48%, var(--overview-orbit-max, 360px));
+  transform: translate(30%, 37%);
 }
 
 .auth-story--journey h1 em {
