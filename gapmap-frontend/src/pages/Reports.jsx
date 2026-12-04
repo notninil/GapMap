@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import LearningJourney from "../components/LearningJourney";
 import { Link, useParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -14,7 +15,6 @@ import {
   Users,
   AlertTriangle,
   Check,
-  Play,
 } from "lucide-react";
 import { useAuth } from "../App";
 import { api, errorMessage } from "../api/client";
@@ -259,7 +259,13 @@ export function StudentDashboard() {
                   to="/progress"
                   link="Explore"
                 />
-                <TopicBars topics={d.mastery} />
+                {d.mastery.length > 0 ? (
+                  <CardScroll label="Your topic map" className="overview-topic-list">
+                    <TopicBars topics={d.mastery} />
+                  </CardScroll>
+                ) : (
+                  <TopicBars topics={d.mastery} />
+                )}
                 <div className="legend">
                   <span className="green-dot" />
                   Strong
@@ -735,24 +741,33 @@ export function StudyPath() {
   const state = useData("/dashboards/student"),
     quizzes = useData("/assessments");
   const [error, setError] = useState(""),
-    [busy, setBusy] = useState(null),
-    [expanded, setExpanded] = useState(null);
-  async function toggle(r) {
-    setBusy(r.id);
+    [busy, setBusy] = useState(false);
+  const requestInFlight = useRef(false);
+
+  async function updatePath(request) {
+    if (requestInFlight.current || state.loading) return;
+    requestInFlight.current = true;
+    setBusy(true);
     setError("");
     try {
-      await api.patch("/recommendations/" + r.id, {
-        done: r.status !== "DONE",
-      });
+      await request();
       state.reload();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
-      setBusy(null);
+      requestInFlight.current = false;
+      setBusy(false);
     }
   }
+
+  function toggle(activity) {
+    updatePath(() => api.patch("/recommendations/" + activity.id, {
+      done: activity.status !== "DONE",
+    }));
+  }
+
   return (
-    <Load state={state}>
+    <Load state={state.data ? { ...state, loading: false } : state}>
       {(d) => {
         const done = d.recommendations.filter(
           (r) => r.status === "DONE",
@@ -766,19 +781,8 @@ export function StudyPath() {
             >
               <button
                 className="secondary"
-                disabled={busy === "refresh"}
-                onClick={async () => {
-                  setBusy("refresh");
-                  setError("");
-                  try {
-                    await api.post("/recommendations/refresh");
-                    state.reload();
-                  } catch (e) {
-                    setError(errorMessage(e));
-                  } finally {
-                    setBusy(null);
-                  }
-                }}
+                disabled={busy || state.loading}
+                onClick={() => updatePath(() => api.post("/recommendations/refresh"))}
               >
                 Refresh learning path
               </button>
@@ -827,89 +831,15 @@ export function StudyPath() {
                   : "Complete an assessment to receive a study path."}
               </Empty>
             )}
-            <div className="study-path">
-              {d.recommendations.map((r, i) => {
-                const mini = quizzes.data?.find(
-                  (a) => a.miniQuiz && a.topicId === r.topicId,
-                );
-                return (
-                  <article
-                    key={r.id}
-                    className={
-                      "path-step " + (r.status === "DONE" ? "done" : "")
-                    }
-                  >
-                    <div className="path-number">
-                      {r.status === "DONE" ? <Check size={20} /> : i + 1}
-                    </div>
-                    <section className="card">
-                      <div className="row">
-                        <div className="badges">
-                          <Badge value={r.gapType} />
-                          <span className="muted">
-                            {r.topic} · {label(r.material.type)}
-                          </span>
-                        </div>
-                        <Badge value={r.status} />
-                      </div>
-                      <h2>{r.material.title}</h2>
-                      <div className="why">
-                        <Lightbulb size={17} />
-                        <div>
-                          <strong>Why am I seeing this?</strong>
-                          <p>{r.explanation}</p>
-                        </div>
-                      </div>
-                      <button
-                        className="text-link"
-                        onClick={() =>
-                          setExpanded(expanded === r.id ? null : r.id)
-                        }
-                      >
-                        {expanded === r.id ? "Close activity" : "Open activity"}{" "}
-                        <ArrowRight size={16} />
-                      </button>
-                      {expanded === r.id && (
-                        <div className="lesson-content">
-                          {["LINK", "VIDEO"].includes(r.material.type) ? (
-                            <a
-                              href={r.material.urlOrContent}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-link"
-                            >
-                              Open learning resource <ArrowUpRight size={16} />
-                            </a>
-                          ) : (
-                            <p>{r.material.urlOrContent}</p>
-                          )}
-                        </div>
-                      )}
-                      <div className="path-actions">
-                        <button
-                          disabled={busy === r.id}
-                          onClick={() => toggle(r)}
-                          className={
-                            r.status === "DONE" ? "secondary" : "primary"
-                          }
-                        >
-                          <CheckCircle2 size={16} />
-                          {r.status === "DONE"
-                            ? "Mark as incomplete"
-                            : "Mark complete"}
-                        </button>
-                        {mini && (
-                          <Link className="secondary" to={"/quiz/" + mini.id}>
-                            <Play size={15} />
-                            Check understanding
-                          </Link>
-                        )}
-                      </div>
-                    </section>
-                  </article>
-                );
-              })}
-            </div>
+            {d.recommendations.length > 0 && (
+              <LearningJourney
+                activities={d.recommendations}
+                quizzes={quizzes.data}
+                busy={busy || state.loading}
+                onToggle={toggle}
+                error={error}
+              />
+            )}
           </>
         );
       }}
