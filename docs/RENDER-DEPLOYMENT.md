@@ -136,28 +136,72 @@ the Free allowances and check quota behavior if a payment method is attached.
 
 ## Isolated container validation
 
-After the workflow reaches the repository's default branch through an
-approved PR, a maintainer with write access can open **Actions → Render
-container validation → Run workflow** and select the approved branch. Use
-a standard GitHub-hosted Ubuntu runner on the public repository. Review
-the run's commit SHA before treating the results as release evidence.
-[Manual workflows](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
-· [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+The manual workflow uses the standard `ubuntu-24.04` GitHub-hosted runner,
+which is free for this public repository. It runs the 61 standard Java 17
+tests and then the full 98-test `postgres-tests` profile. The second run
+repeats the standard suite and adds 36 inherited PostgreSQL workflow tests
+and one PostgreSQL migration and permission test. Maven receives a fresh
+environment. Testcontainers supplies the loopback JDBC endpoint for its own
+PostgreSQL 17 fixture. The fixture checks Flyway 12, Hibernate validation,
+persisted enum constraints, identity sequence grants and the restricted runtime
+role. Testcontainers uses local test transport. Verified JDBC TLS is exercised
+by the image smoke test.
+[GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
 
-The workflow builds `Dockerfile.render` and runs it with `--memory=512m`,
-`--memory-swap=512m`, and `--cpus=0.1`. It applies the committed migrations
-with a separate Flyway CLI to a fresh PostgreSQL container on an internal
-Docker network. A generated CA signs the local database certificate. The
-app and Flyway verify the certificate and hostname. The launcher-compatible
-hostname maps directly to the disposable container IP, and no service
-publishes a port. The workflow uses generated credentials and requires no
-Supabase or hosting secrets.
+`Dockerfile.render` runs `npm ci` and the Vite production build, then packages
+the Java 17 app. The smoke script applies V1–V3 with the digest-pinned open-source
+Flyway 12.4.0 CLI to a fresh PostgreSQL 17 database on an internal Docker
+network. A generated CA signs the fixture certificate. The hostname resolves
+only to the disposable database IP, and the launcher and Flyway use
+`sslmode=verify-full`. The database grants separate migrator and runtime access.
+The app runs as UID 10001 with one Hikari connection, a 512 MiB memory limit,
+no additional swap, 0.1 CPU, and its existing JVM flags. The runner probes the
+container's network namespace. The app and database publish no ports.
 
-Check the run log for startup time, memory usage, CPU usage, app exit status,
-and any OOM event. The smoke test checks non-root execution, database TLS,
-SPA and asset serving, and unauthorized JSON API responses with no-store.
-The measurements cover the isolated runner. Render cold starts, network
-reachability, and memory behavior still need an approved hosted validation.
+The smoke covers SPA routes, assets, health, exact Origin rejection, registration,
+login with a stale cookie, authenticated identity and progress, JSON 401/404,
+no-store, cookie attributes, and logout. It records startup duration, sampled
+memory and CPU, and container exit and OOM state. Logs expose fixed milestones
+and exception types. Credentials, response bodies, and raw test logs stay out
+of the public log and are never uploaded. The 35-minute job gives the constrained
+app up to seven minutes to start and removes its disposable resources on exit.
+
+### Register and dispatch an approved candidate
+
+After approval, run from the reviewed candidate checkout. The first push creates
+a dedicated validation branch. The registration PR adds only YAML to `dev`.
+The workflow runs the candidate's source and scripts when that branch is selected.
+
+```powershell
+git fetch origin dev
+$candidateSha = (git rev-parse HEAD).Trim()
+$candidateBranch = 'ci/render-validation-4d1'
+$registrationBranch = 'ci/register-render-validation-4d1'
+$registrationWorktree = Join-Path (Split-Path -Parent (Get-Location).Path) 'GapMap-ci-registration-4d1'
+$workflow = '.github/workflows/render-container-validation.yml'
+git push origin "${candidateSha}:refs/heads/$candidateBranch"
+git worktree add -b $registrationBranch $registrationWorktree origin/dev
+git -C $registrationWorktree restore --source $candidateSha -- $workflow
+git -C $registrationWorktree add -- $workflow
+git -C $registrationWorktree diff --cached --name-only
+git -C $registrationWorktree commit -m 'ci: register manual Render validation workflow'
+git -C $registrationWorktree push origin $registrationBranch
+```
+
+1. Open a PR from `ci/register-render-validation-4d1` to `dev`. Verify its only
+   file is `.github/workflows/render-container-validation.yml` before merging it.
+2. Run `git ls-remote origin refs/heads/ci/render-validation-4d1` and check that
+   the reported SHA equals `$candidateSha`.
+3. Open **Actions → Render container validation → Run workflow**. Select
+   `ci/render-validation-4d1` in the branch dropdown and paste the full reviewed
+   SHA into `expected_sha`. The workflow rejects a different branch namespace
+   or a SHA mismatch before checkout.
+4. In the completed run, verify the branch and commit match, the first step
+   printed the approved SHA, both test totals match, and the Render smoke passed.
+   Save the run URL. The registration PR leaves `main` and unfinished feature
+   branches untouched.
+
+[GitHub manual dispatch](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
 
 ## Backend integration
 
