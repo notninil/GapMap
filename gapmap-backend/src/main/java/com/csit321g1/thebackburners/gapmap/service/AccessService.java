@@ -1,5 +1,6 @@
 package com.csit321g1.thebackburners.gapmap.service;
 
+import com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -23,8 +24,31 @@ public class AccessService {
         .orElseThrow(() -> new AccessDeniedException("Account unavailable"));
   }
 
+  public AuthenticatedAccount currentAccount() {
+    var authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication != null && authentication.isAuthenticated()
+        && authentication.getPrincipal() instanceof AuthenticatedAccount account) {
+      return account;
+    }
+    throw new AccessDeniedException("Account unavailable");
+  }
+
   public User lockCurrent() {
-    return found(users.lockById(current().id));
+    var account = currentAccount();
+    User user = users.lockById(account.id())
+        .orElseThrow(() -> new AccessDeniedException("Account unavailable"));
+    if (user.role != account.role() || user.version() != account.tokenVersion()) {
+      throw new AccessDeniedException("Session is no longer valid");
+    }
+    return user;
+  }
+
+  public User lockCurrent(Role expectedRole) {
+    User user = lockCurrent();
+    if (user.role != expectedRole) {
+      throw new AccessDeniedException("Access denied");
+    }
+    return user;
   }
 
   public void teacher(User owner) {

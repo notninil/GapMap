@@ -2,7 +2,9 @@ package com.csit321g1.thebackburners.gapmap.service;
 
 import static com.csit321g1.thebackburners.gapmap.service.AccessService.*;
 
+import com.csit321g1.thebackburners.gapmap.config.AuthenticatedAccount;
 import java.util.*;
+import java.util.function.Function;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -15,73 +17,95 @@ import com.csit321g1.thebackburners.gapmap.repository.*;
 public class ReportService {
   final AccessService access;
   final UserRepository users;
-  final ClassRoomRepository classes;
-  final AttemptRepository attempts;
-  final PrerequisiteService prerequisites;
-  final LearningGapRepository gaps;
   final RecommendationRepository recommendations;
   final AssessmentRepository assessments;
+  final TeacherDashboardQueries dashboard;
+  final StudentReportQueries studentReports;
 
   public ReportService(
       AccessService ac,
       UserRepository u,
-      ClassRoomRepository c,
-      AttemptRepository a,
-      PrerequisiteService p,
-      LearningGapRepository g,
       RecommendationRepository r,
-      AssessmentRepository as) {
+      AssessmentRepository as,
+      TeacherDashboardQueries dashboard,
+      StudentReportQueries studentReports) {
     access = ac;
     users = u;
-    classes = c;
-    attempts = a;
-    prerequisites = p;
-    gaps = g;
     recommendations = r;
     assessments = as;
+    this.dashboard = dashboard;
+    this.studentReports = studentReports;
   }
 
-  private boolean visible(Topic t) {
-    return access.current().role == Role.STUDENT || t.teacher.id.equals(access.current().id);
+  @Transactional(readOnly = true)
+  public StudentReport student() {
+    var account = currentStudent();
+    return studentReport(
+        new UserView(account.id(), account.name(), account.email(), account.role()), null);
   }
 
+  @Transactional(readOnly = true)
+  public List<GapView> studentGaps() {
+    return studentReports.gaps(currentStudent().id(), null);
+  }
+
+  @Transactional(readOnly = true)
+  public List<RecommendationView> studentRecommendations() {
+    return studentReports.recommendations(currentStudent().id(), null);
+  }
+
+  private AuthenticatedAccount currentStudent() {
+    var account = access.currentAccount();
+    require(account.role() == Role.STUDENT, "Select a student");
+    return account;
+  }
+
+  @Transactional(readOnly = true)
   public StudentReport report(Long id) {
-    User viewer = access.current();
-    User student = found(users.findById(id));
-    require(student.role == Role.STUDENT, "Select a student");
-    if (!viewer.id.equals(id)) {
-      require(viewer.role == Role.TEACHER, "Access denied");
-      boolean enrolled =
-          classes.findByTeacherId(viewer.id).stream()
-              .anyMatch(c -> c.students.stream().anyMatch(s -> s.id.equals(id)));
-      if (!enrolled)
+    var viewer = access.currentAccount();
+    if (!viewer.id().equals(id)) {
+      require(viewer.role() == Role.TEACHER, "Access denied");
+      if (!studentReports.isEnrolled(viewer.id(), id)) {
         throw new org.springframework.security.access.AccessDeniedException(
             "Student not in your classes");
+      }
+    }
+    UserView student;
+    if (viewer.id().equals(id)) {
+      require(viewer.role() == Role.STUDENT, "Select a student");
+      student = new UserView(viewer.id(), viewer.name(), viewer.email(), viewer.role());
+    } else {
+      User target = found(users.findById(id));
+      require(target.role == Role.STUDENT, "Select a student");
+      student = AuthService.view(target);
+    }
+    Long teacherFilter = viewer.role() == Role.STUDENT ? null : viewer.id();
+    return studentReport(student, teacherFilter);
+  }
+
+  private StudentReport studentReport(UserView student, Long teacherId) {
+    var attemptRows = studentReports.attempts(student.id(), teacherId);
+    List<AttemptView> history;
+    if (attemptRows.isEmpty()) {
+      history = List.of();
+    } else {
+      var scores = group(studentReports.attemptScores(student.id(), teacherId),
+          TeacherDashboardQueries.OwnedScore::ownerId, TeacherDashboardQueries.OwnedScore::score);
+      var answers = group(studentReports.answers(student.id(), teacherId),
+          TeacherDashboardQueries.AttemptAnswer::attemptId,
+          TeacherDashboardQueries.AttemptAnswer::answer);
+      history = attemptRows.stream()
+          .map(row -> row.view(
+              scores.getOrDefault(row.id(), List.of()),
+              answers.getOrDefault(row.id(), List.of())))
+          .toList();
     }
     return new StudentReport(
-        AuthService.view(student),
-        attempts.findByStudentIdOrderBySubmittedAtAscIdAsc(id).stream()
-            .filter(a -> viewer.role == Role.STUDENT || a.assessment.createdBy.id.equals(viewer.id))
-            .map(AttemptService::view)
-            .toList(),
-        prerequisites.latest(id).values().stream()
-            .filter(t -> visible(t.topic))
-            .map(AttemptService::topicScore)
-            .toList(),
-        gaps.findByStudentIdOrderByIdDesc(id).stream()
-            .filter(g -> visible(g.topic) && g.status != Status.RESOLVED)
-            .map(
-                g -> new GapView(g.id, g.topic.id, g.topic.name, g.gapType, g.status, g.attempt.id))
-            .toList(),
-        recommendations.findByStudentIdOrderByOrderIndexAscIdAsc(id).stream()
-            .filter(
-                r ->
-                    visible(r.gap.topic)
-                        && r.gap.status != Status.RESOLVED
-                        && r.status != Status.RESOLVED
-                        && !r.material.archived)
-            .map(ReportService::recommendationView)
-            .toList());
+        student,
+        history,
+        studentReports.latestScores(student.id(), teacherId),
+        studentReports.gaps(student.id(), teacherId),
+        studentReports.recommendations(student.id(), teacherId));
   }
 
   public static RecommendationView recommendationView(Recommendation r) {
@@ -96,16 +120,65 @@ public class ReportService {
         r.status);
   }
 
+  @Transactional(readOnly = true)
   public TeacherDashboard teacher() {
-    var u = access.current();
-    Map<Long, User> students = new LinkedHashMap<>();
-    classes.findByTeacherId(u.id).forEach(c -> c.students.forEach(s -> students.put(s.id, s)));
-    List<StudentReport> reports = students.keySet().stream().map(this::report).toList();
+    var account = access.currentAccount();
+    if (account.role() != Role.TEACHER) {
+      throw new org.springframework.security.access.AccessDeniedException("Access denied");
+    }
+    var roster = dashboard.roster(account.id());
+    List<StudentReport> reports = teacherReports(account.id(), roster);
+    return new TeacherDashboard(reports, classTopics(reports),
+        Math.toIntExact(assessments.countByCreatedByIdAndArchivedFalse(account.id())));
+  }
+
+  private List<StudentReport> teacherReports(Long teacher, List<UserView> roster) {
+    if (roster.isEmpty()) return List.of();
+    var students = new LinkedHashMap<Long, UserView>();
+    for (var student : roster) {
+      require(student.role() == Role.STUDENT, "Select a student");
+      students.putIfAbsent(student.id(), student);
+    }
+    var scores = group(dashboard.attemptScores(teacher),
+        TeacherDashboardQueries.OwnedScore::ownerId, TeacherDashboardQueries.OwnedScore::score);
+    var answers = group(dashboard.answers(teacher),
+        TeacherDashboardQueries.AttemptAnswer::attemptId, TeacherDashboardQueries.AttemptAnswer::answer);
+    var history = group(dashboard.attempts(teacher), TeacherDashboardQueries.AttemptRow::studentId,
+        attempt -> attempt.view(scores.getOrDefault(attempt.id(), List.of()),
+            answers.getOrDefault(attempt.id(), List.of())));
+    var mastery = group(dashboard.latestScores(teacher),
+        TeacherDashboardQueries.OwnedScore::ownerId, TeacherDashboardQueries.OwnedScore::score);
+    var gaps = group(dashboard.gaps(teacher),
+        TeacherDashboardQueries.StudentGap::studentId, TeacherDashboardQueries.StudentGap::gap);
+    var paths = group(dashboard.recommendations(teacher),
+        TeacherDashboardQueries.StudentRecommendation::studentId,
+        TeacherDashboardQueries.StudentRecommendation::recommendation);
+    return students.values().stream()
+        .map(student -> new StudentReport(student, history.getOrDefault(student.id(), List.of()),
+            mastery.getOrDefault(student.id(), List.of()), gaps.getOrDefault(student.id(), List.of()),
+            paths.getOrDefault(student.id(), List.of())))
+        .toList();
+  }
+
+  private static <R, V> Map<Long, List<V>> group(
+      List<R> rows, Function<R, Long> key, Function<R, V> value) {
+    Map<Long, List<V>> groups = new HashMap<>();
+    for (R row : rows) {
+      groups.computeIfAbsent(key.apply(row), ignored -> new ArrayList<>()).add(value.apply(row));
+    }
+    return groups;
+  }
+
+  private static List<ClassTopic> classTopics(List<StudentReport> reports) {
     Map<Long, List<TopicScore>> byTopic = new LinkedHashMap<>();
-    reports.forEach(
-        r ->
-            r.mastery()
-                .forEach(t -> byTopic.computeIfAbsent(t.topicId(), k -> new ArrayList<>()).add(t)));
+    Map<Long, Integer> misconceptions = new HashMap<>();
+    for (var report : reports) {
+      report.mastery().forEach(t -> byTopic.computeIfAbsent(t.topicId(), k -> new ArrayList<>()).add(t));
+      report.gaps().stream()
+          .filter(gap -> gap.gapType() == GapType.MISCONCEPTION)
+          .map(GapView::topicId).distinct()
+          .forEach(topic -> misconceptions.merge(topic, 1, Integer::sum));
+    }
     List<ClassTopic> scores = new ArrayList<>();
     for (var e : byTopic.entrySet())
       scores.add(
@@ -118,28 +191,26 @@ public class ReportService {
                   e.getValue().stream()
                       .filter(s -> s.masteryLevel() == MasteryLevel.NEEDS_PRACTICE)
                       .count(),
-              (int)
-                  reports.stream()
-                      .filter(
-                          r ->
-                              r.gaps().stream()
-                                  .anyMatch(
-                                      g ->
-                                          g.topicId().equals(e.getKey())
-                                              && g.gapType() == GapType.MISCONCEPTION))
-                      .count()));
+              misconceptions.getOrDefault(e.getKey(), 0)));
     scores.sort(Comparator.comparingDouble(ClassTopic::average));
-    return new TeacherDashboard(
-        reports, scores, assessments.findByCreatedByIdAndArchivedFalseOrderByIdDesc(u.id).size());
+    return scores;
   }
 
   public RecommendationView done(Long id, boolean done) {
+    User student = access.lockCurrent(Role.STUDENT);
     Recommendation r = found(recommendations.findById(id));
-    if (!r.student.id.equals(access.current().id))
+    if (!r.student.id.equals(student.id))
       throw new org.springframework.security.access.AccessDeniedException(
           "This recommendation belongs to another student");
-    require(r.gap.status != Status.RESOLVED, "This recommendation is no longer active");
+    require(activeRecommendation(r), "This recommendation is no longer active");
     r.status = done ? Status.DONE : Status.PENDING;
     return recommendationView(r);
+  }
+
+  private static boolean activeRecommendation(Recommendation r) {
+    return r.gap.status != Status.RESOLVED
+        && r.status != Status.RESOLVED
+        && !r.material.archived
+        && r.gap.topic.id.equals(r.material.topic.id);
   }
 }

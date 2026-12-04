@@ -56,15 +56,9 @@ public class AuthController {
   }
 
   @PostMapping("/auth/forgot-password")
-  public java.util.Map<String, Object> forgot(@Valid @RequestBody ForgotPassword d) {
-    var link = auth.requestReset(d);
-    var body = new java.util.LinkedHashMap<String, Object>();
-    body.put(
-        "message",
-        "If an account exists for that email, a password reset link has been prepared.");
-    // Demo profile only: there is no mail server, so show the link to make the flow testable.
-    if (demoLogin) link.ifPresent(l -> body.put("demoResetLink", l));
-    return body;
+  public java.util.Map<String, String> forgot(@Valid @RequestBody ForgotPassword d) {
+    auth.requestReset(d);
+    return java.util.Map.of("message", "If an account exists for that email, a reset email will be sent.");
   }
 
   @PostMapping("/auth/reset-password")
@@ -75,7 +69,13 @@ public class AuthController {
 
   @GetMapping("/auth/me")
   public UserView me() {
-    return AuthService.view(access.current());
+    var account = access.currentAccount();
+    return new UserView(account.id(), account.name(), account.email(), account.role());
+  }
+
+  @PostMapping("/auth/change-password")
+  public ResponseEntity<UserView> changePassword(@RequestBody ChangePassword d) {
+    return signed(auth.changePassword(d));
   }
 
   @PostMapping("/auth/logout")

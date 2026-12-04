@@ -1,26 +1,59 @@
 package com.csit321g1.thebackburners.gapmap.dto;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.time.Instant;
 import java.util.*;
+import tools.jackson.databind.JsonNode;
 
 import com.csit321g1.thebackburners.gapmap.entity.*;
 
 public class Dtos {
-  public record Login(@Email @NotBlank String email, @NotBlank String password) {}
+  public record Login(@Email @NotBlank String email, @NotBlank String password) {
+    @Override
+    public String toString() {
+      return "Login[redacted]";
+    }
+  }
 
   public record Register(
       @NotBlank @Size(max = 100) String name,
       @Email @NotBlank @Size(max = 200) String email,
       @Size(min = 8, max = 72) @NotBlank String password,
       @NotNull Role role,
-      String teacherCode) {}
+      String teacherCode) {
+    @Override
+    public String toString() {
+      return "Register[redacted]";
+    }
+  }
 
   public record ForgotPassword(@Email @NotBlank @Size(max = 200) String email) {}
 
+  public record ChangePassword(String currentPassword, String newPassword) {
+    @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
+    public static ChangePassword fromJson(
+        @JsonProperty("currentPassword") JsonNode current,
+        @JsonProperty("newPassword") JsonNode replacement) {
+      return new ChangePassword(current != null && current.isTextual() ? current.asText() : null,
+          replacement != null && replacement.isTextual() ? replacement.asText() : null);
+    }
+
+    @Override
+    public String toString() {
+      return "ChangePassword[redacted]";
+    }
+  }
+
   public record ResetPassword(
-      @NotBlank @Size(max = 200) String token, @Size(min = 8, max = 72) @NotBlank String password) {}
+      @NotBlank @Size(max = 200) String token, @Size(min = 8, max = 72) @NotBlank String password) {
+    @Override
+    public String toString() {
+      return "ResetPassword[redacted]";
+    }
+  }
 
   public record UserView(Long id, String name, String email, Role role) {}
 
@@ -44,7 +77,7 @@ public class Dtos {
       @NotNull Difficulty difficulty,
       @NotBlank @Size(max = 4000) String text,
       @NotBlank @Size(max = 4000) String explanation,
-      @Valid @Size(min = 2, max = 6) @NotNull List<OptionInput> options) {}
+      @Size(min = 2, max = 6) @NotNull List<@NotNull @Valid OptionInput> options) {}
 
   public record AssessmentInput(
       @NotBlank @Size(max = 200) String title,
@@ -52,7 +85,7 @@ public class Dtos {
       boolean miniQuiz,
       Long topicId,
       boolean published,
-      @Valid @Size(min = 1, max = 100) @NotNull List<QuestionInput> questions) {}
+      @Size(min = 1, max = 100) @NotNull List<@NotNull @Valid QuestionInput> questions) {}
 
   public record OptionView(Long id, String text, Boolean correct) {}
 
@@ -83,7 +116,7 @@ public class Dtos {
   public record Submission(
       @NotBlank @Size(max = 80) String submissionKey,
       @NotNull Long assessmentId,
-      @NotNull @Size(min = 1, max = 100) @Valid List<Answer> answers) {}
+      @NotNull @Size(min = 1, max = 100) List<@NotNull @Valid Answer> answers) {}
 
   public record TopicScore(
       Long topicId, String topic, double scorePercent, MasteryLevel masteryLevel) {}

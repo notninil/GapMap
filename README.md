@@ -59,7 +59,9 @@ Open http://localhost:5173. The demo stores data under `gapmap-backend/data/`; b
 
 ### Demo-only accounts
 
-The seed/controller implementation uses `teacher@gapmap.test` and `student1@gapmap.test`, with the demo password `GapMap123!`. The demo teacher invitation code is `GAPMAP-TEACHER`. Demo sign-in is also available through the UI. These are public local fixtures, not deployment credentials. Supabase disables demo sign-in, seeding and reset-link logging.
+The seed/controller implementation uses `teacher@gapmap.test` and `student1@gapmap.test`, with the demo password `GapMap123!`. The demo teacher invitation code is `GAPMAP-TEACHER`. Demo sign-in is also available through the UI. These are public local fixtures, not deployment credentials. Supabase disables demo sign-in and seeding.
+
+Password reset requires a Resend API key, a verified sender and an exact HTTPS frontend origin. The default local demo returns HTTP 503 for reset requests without issuing a token.
 
 ## Supabase PostgreSQL setup
 

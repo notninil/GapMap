@@ -54,14 +54,15 @@ public class CatalogService {
   public ClassView createClass(ClassInput d) {
     ClassRoom c = new ClassRoom();
     c.name = d.name();
-    c.teacher = access.current();
+    c.teacher = access.lockCurrent(Role.TEACHER);
     c.joinCode = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
     return classView(classes.save(c));
   }
 
   public ClassView join(JoinInput d) {
+    User student = access.lockCurrent(Role.STUDENT);
     ClassRoom c = found(classes.findByJoinCode(d.code().trim().toUpperCase()));
-    c.students.add(access.current());
+    c.students.add(student);
     return classView(c);
   }
 
@@ -89,11 +90,11 @@ public class CatalogService {
   }
 
   public TopicView saveTopic(Long id, TopicInput d) {
-    access.lockCurrent();
+    User teacher = access.lockCurrent(Role.TEACHER);
     Topic t = id == null ? new Topic() : ownedTopic(id);
     t.name = d.name();
     t.description = d.description();
-    t.teacher = access.current();
+    t.teacher = teacher;
     var pre = new LinkedHashSet<Topic>();
     for (Long p : d.prerequisiteIds()) {
       Topic item = ownedTopic(p);
@@ -114,7 +115,7 @@ public class CatalogService {
   }
 
   public void deleteTopic(Long id) {
-    access.lockCurrent();
+    access.lockCurrent(Role.TEACHER);
     Topic t = ownedTopic(id);
     require(
         topics.findAll().stream().noneMatch(x -> x.prerequisites.contains(t)),
@@ -124,18 +125,23 @@ public class CatalogService {
   }
 
   public List<AssessmentView> assessments() {
-    var u = access.current();
-    List<Assessment> list =
-        u.role == Role.TEACHER
-            ? assessments.findByCreatedByIdAndArchivedFalseOrderByIdDesc(u.id)
-            : assessments.findAll().stream()
-                .filter(
-                    a ->
-                        !a.archived
-                            && a.published
-                            && a.classRoom.students.stream().anyMatch(s -> s.id.equals(u.id)))
-                .toList();
-    return list.stream().map(a -> assessmentView(a, false)).toList();
+    var account = access.currentAccount();
+    var summaries = account.role() == Role.TEACHER
+        ? assessments.listForTeacher(account.id())
+        : assessments.listForStudent(account.id());
+    return summaries.stream()
+        .map(a -> new AssessmentView(
+            a.getId(),
+            a.getTitle(),
+            a.getClassRoomId(),
+            a.getClassName(),
+            a.getMiniQuiz(),
+            a.getTopicId(),
+            a.getPublished(),
+            a.getLocked(),
+            Math.toIntExact(a.getQuestionCount()),
+            List.of()))
+        .toList();
   }
 
   public AssessmentView assessment(Long id) {
@@ -178,6 +184,7 @@ public class CatalogService {
   }
 
   public AssessmentView saveAssessment(Long id, AssessmentInput d) {
+    User teacher = access.lockCurrent(Role.TEACHER);
     ClassRoom c = found(classes.findById(d.classRoomId()));
     access.teacher(c.teacher);
     Assessment a = id == null ? new Assessment() : found(assessments.lockById(id));
@@ -189,7 +196,7 @@ public class CatalogService {
     }
     a.title = d.title();
     a.classRoom = c;
-    a.createdBy = access.current();
+    a.createdBy = teacher;
     a.miniQuiz = d.miniQuiz();
     a.published = d.published();
     a.topic = d.topicId() == null ? null : ownedTopic(d.topicId());
@@ -220,6 +227,7 @@ public class CatalogService {
   }
 
   public void deleteAssessment(Long id) {
+    access.lockCurrent(Role.TEACHER);
     Assessment a = found(assessments.lockById(id));
     access.teacher(a.createdBy);
     if (attempts.existsByAssessmentId(id)) {
@@ -242,6 +250,7 @@ public class CatalogService {
   }
 
   public MaterialView saveMaterial(Long id, MaterialInput d) {
+    access.lockCurrent(Role.TEACHER);
     LearningMaterial m = id == null ? new LearningMaterial() : found(materials.findById(id));
     if (id != null) access.teacher(m.topic.teacher);
     m.topic = ownedTopic(d.topicId());
@@ -255,6 +264,7 @@ public class CatalogService {
   }
 
   public void deleteMaterial(Long id) {
+    access.lockCurrent(Role.TEACHER);
     var m = found(materials.findById(id));
     access.teacher(m.topic.teacher);
     m.archived = true;
