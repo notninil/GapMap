@@ -12,6 +12,9 @@ public class Assessment {
 
   public String title;
 
+  @Column(length = 4000)
+  public String description;
+
   @ManyToOne(optional = false)
   public ClassRoom classRoom;
 

@@ -300,6 +300,13 @@ class WorkflowIntegrationTest {
     assertEquals(retake.get("id"), assessmentRequest(post("/api/attempts"), student, payload, 200).get("id"));
     assertEquals(3, jdbc.queryForObject("select count(*) from attempts where student_id = ?", Integer.class,
         studentId));
+    var assessmentList = getJson("/api/assessments", student);
+    assertEquals(retake.get("id"), assessmentList.get(0).at("/performance/attemptId"));
+    assertEquals("DEVELOPING", assessmentList.get(0).at("/performance/masteryLevel").asText());
+    assertTrue(assessmentList.get(1).get("performance").isNull());
+    assertEquals(0.0, assessmentList.get(2).at("/performance/score").asDouble());
+    assertEquals("NEEDS_PRACTICE", assessmentList.get(2).at("/performance/masteryLevel").asText());
+    assertEquals(primary, retake.get("classRoomId").asLong());
 
     String studentPath = "/api/dashboards/student";
     String teacherPath = "/api/dashboards/teacher";
@@ -1341,9 +1348,9 @@ class WorkflowIntegrationTest {
     var studentRows = getJson("/api/assessments", student);
     var teacherRows = getJson("/api/assessments", teacher);
     assertEquals(json.valueToTree(List.of(
-        listSummary(first, true, false, 1),
-        listSummary(second, false, true, 2),
-        listSummary(foreign, false, false, 1))), studentRows);
+        studentListSummary(first, true, false, 1),
+        studentListSummary(second, false, true, 2),
+        studentListSummary(foreign, false, false, 1))), studentRows);
     assertEquals(json.valueToTree(List.of(
         listSummary(hidden, false, false, 1),
         listSummary(draft, false, false, 1),
@@ -1361,6 +1368,18 @@ class WorkflowIntegrationTest {
         "title", "Assessment list fixture", "classRoomId", room, "topicId", topic,
         "miniQuiz", true, "published", published,
         "questions", Collections.nCopies(questions, assessmentQuestion(topic, "EASY"))), 200);
+  }
+
+  private JsonNode studentListSummary(JsonNode detail, boolean locked, boolean nullTopic, int questionCount) {
+    var summary = (tools.jackson.databind.node.ObjectNode) listSummary(detail, locked, nullTopic, questionCount);
+    var question = detail.at("/questions/0");
+    var covered = summary.withArray("dependencies").addObject();
+    covered.set("topicId", question.get("topicId"));
+    covered.put("topic", question.get("topic").asText());
+    covered.putNull("prerequisiteId");
+    covered.putNull("prerequisite");
+    covered.putNull("prerequisiteMastery");
+    return summary;
   }
 
   private JsonNode listSummary(JsonNode detail, boolean locked, boolean nullTopic, int questionCount) {

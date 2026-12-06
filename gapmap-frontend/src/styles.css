@@ -3433,3 +3433,32 @@ a.primary.full {
     transition: transform 300ms var(--spring), background-color 280ms ease, box-shadow 280ms ease;
   }
 }
+
+.assessment-filters {
+  align-items: end;
+  justify-content: flex-start;
+}
+
+.assessment-filters label {
+  min-width: min(12rem, 100%);
+}
+
+.assessment-mastery-summary,
+.assessment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.assessment-mastery-summary [aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.assessment-prerequisites {
+  margin-block: 0.75rem;
+}
+
+.assessment-prerequisites summary {
+  cursor: pointer;
+}

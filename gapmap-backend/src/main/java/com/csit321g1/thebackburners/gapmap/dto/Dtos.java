@@ -85,7 +85,8 @@ public class Dtos {
       boolean miniQuiz,
       Long topicId,
       boolean published,
-      @Size(min = 1, max = 100) @NotNull List<@NotNull @Valid QuestionInput> questions) {}
+      @Size(min = 1, max = 100) @NotNull List<@NotNull @Valid QuestionInput> questions,
+      @Size(max = 4000) String description) {}
 
   public record OptionView(Long id, String text, Boolean correct) {}
 
@@ -98,6 +99,11 @@ public class Dtos {
       String explanation,
       List<OptionView> options) {}
 
+  public record AssessmentPerformance(Long attemptId, double score, MasteryLevel masteryLevel) {}
+
+  public record AssessmentDependency(Long topicId, String topic, Long prerequisiteId,
+      String prerequisite, MasteryLevel prerequisiteMastery) {}
+
   public record AssessmentView(
       Long id,
       String title,
@@ -108,7 +114,8 @@ public class Dtos {
       boolean published,
       boolean locked,
       int questionCount,
-      List<QuestionView> questions) {}
+      List<QuestionView> questions, List<AssessmentDependency> dependencies,
+      AssessmentPerformance performance, String description) {}
 
   public record Answer(
       @NotNull Long questionId, @NotNull Long optionId, @NotNull ConfidenceLevel confidence) {}
@@ -139,7 +146,8 @@ public class Dtos {
       Instant submittedAt,
       double totalScore,
       List<TopicScore> topics,
-      List<AnswerView> answers) {}
+      List<AnswerView> answers,
+      Long classRoomId) {}
 
   public record GapView(
       Long id, Long topicId, String topic, GapType gapType, Status status, Long attemptId) {}

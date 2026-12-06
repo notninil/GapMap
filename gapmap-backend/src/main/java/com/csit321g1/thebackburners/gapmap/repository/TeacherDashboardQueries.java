@@ -15,7 +15,7 @@ public class TeacherDashboardQueries {
 
   static final String ATTEMPT_SELECT = """
       select a.student.id, a.id, assessment.id, assessment.title, assessment.miniQuiz,
-             a.submittedAt, a.totalScore
+             a.submittedAt, a.totalScore, assessment.classRoom.id
       from Attempt a join a.assessment assessment
       """;
   static final String ANSWER_SELECT = """
@@ -78,9 +78,9 @@ public class TeacherDashboardQueries {
   }
 
   public record AttemptRow(Long studentId, Long id, Long assessmentId, String title,
-                           boolean miniQuiz, Instant submittedAt, double totalScore) {
+                           boolean miniQuiz, Instant submittedAt, double totalScore, Long classRoomId) {
     public AttemptView view(List<TopicScore> scores, List<AnswerView> answers) {
-      return new AttemptView(id, assessmentId, title, miniQuiz, submittedAt, totalScore, scores, answers);
+      return new AttemptView(id, assessmentId, title, miniQuiz, submittedAt, totalScore, scores, answers, classRoomId);
     }
   }
 

@@ -14,6 +14,7 @@ import com.csit321g1.thebackburners.gapmap.repository.*;
 @Transactional
 public class CatalogService {
   final AccessService access;
+  final AnalysisService analysis;
   final TopicRepository topics;
   final ClassRoomRepository classes;
   final AssessmentRepository assessments;
@@ -26,7 +27,8 @@ public class CatalogService {
       ClassRoomRepository c,
       AssessmentRepository q,
       AttemptRepository at,
-      LearningMaterialRepository m) {
+      LearningMaterialRepository m, AnalysisService analysis) {
+    this.analysis = analysis;
     access = a;
     topics = t;
     classes = c;
@@ -124,24 +126,35 @@ public class CatalogService {
     topics.flush();
   }
 
+  @Transactional(readOnly = true)
   public List<AssessmentView> assessments() {
     var account = access.currentAccount();
-    var summaries = account.role() == Role.TEACHER
-        ? assessments.listForTeacher(account.id())
-        : assessments.listForStudent(account.id());
-    return summaries.stream()
-        .map(a -> new AssessmentView(
-            a.getId(),
-            a.getTitle(),
-            a.getClassRoomId(),
-            a.getClassName(),
-            a.getMiniQuiz(),
-            a.getTopicId(),
-            a.getPublished(),
-            a.getLocked(),
-            Math.toIntExact(a.getQuestionCount()),
-            List.of()))
-        .toList();
+    if (account.role() == Role.TEACHER) {
+      return assessments.listForTeacher(account.id()).stream()
+          .map(a -> summary(a, List.of(), null)).toList();
+    }
+
+    Map<Long, AssessmentRepository.StudentAssessmentSummary> summaries = new LinkedHashMap<>();
+    Map<Long, List<AssessmentDependency>> dependencies = new HashMap<>();
+    for (var row : assessments.listForStudent(account.id())) {
+      summaries.putIfAbsent(row.getId(), row);
+      if (row.getCoveredTopicId() != null) {
+        dependencies.computeIfAbsent(row.getId(), ignored -> new ArrayList<>())
+            .add(new AssessmentDependency(row.getCoveredTopicId(), row.getCoveredTopic(),
+                row.getPrerequisiteId(), row.getPrerequisite(), row.getPrerequisiteMastery()));
+      }
+    }
+    return summaries.values().stream().map(row -> summary(row,
+        dependencies.getOrDefault(row.getId(), List.of()),
+        row.getAttemptId() == null ? null : new AssessmentPerformance(
+            row.getAttemptId(), row.getScore(), analysis.classify(row.getScore())))).toList();
+  }
+
+  private AssessmentView summary(AssessmentRepository.AssessmentSummary a,
+      List<AssessmentDependency> dependencies, AssessmentPerformance performance) {
+    return new AssessmentView(a.getId(), a.getTitle(), a.getClassRoomId(), a.getClassName(),
+        a.getMiniQuiz(), a.getTopicId(), a.getPublished(), a.getLocked(),
+        Math.toIntExact(a.getQuestionCount()), List.of(), dependencies, performance, a.getDescription());
   }
 
   public AssessmentView assessment(Long id) {
@@ -180,7 +193,7 @@ public class CatalogService {
                                 .map(o -> new OptionView(o.id, o.text, teacher ? o.correct : null))
                                 .toList()))
                 .toList()
-            : List.of());
+            : List.of(), List.of(), null, a.description);
   }
 
   public AssessmentView saveAssessment(Long id, AssessmentInput d) {
@@ -195,6 +208,7 @@ public class CatalogService {
           "This assessment has submissions. Create a new version to preserve results.");
     }
     a.title = d.title();
+    if (d.description() != null) a.description = d.description().trim();
     a.classRoom = c;
     a.createdBy = teacher;
     a.miniQuiz = d.miniQuiz();

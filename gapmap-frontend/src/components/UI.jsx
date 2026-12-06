@@ -22,6 +22,7 @@ export function useData(url) {
     [loading, setLoading] = useState(true);
   const [version, setVersion] = useState(0);
   useEffect(() => {
+    if (!url) return;
     let active = true;
     setLoading(true);
     setError("");
