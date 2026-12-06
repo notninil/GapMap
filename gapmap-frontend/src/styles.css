@@ -3433,3 +3433,12 @@ a.primary.full {
     transition: transform 300ms var(--spring), background-color 280ms ease, box-shadow 280ms ease;
   }
 }
+
+.assessment-filters {
+  align-items: end;
+  justify-content: flex-start;
+}
+
+.assessment-filters label {
+  min-width: min(12rem, 100%);
+}

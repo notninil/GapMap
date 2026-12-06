@@ -144,6 +144,7 @@ public class AttemptService {
                         r.confidenceLevel,
                         MisconceptionService.isMisconception(r),
                         r.question.explanation))
-            .toList());
+            .toList(),
+        a.assessment.classRoom.id);
   }
 }

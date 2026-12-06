@@ -328,9 +328,41 @@ export function StudentDashboard() {
 }
 export function TeacherDashboard() {
   const state = useData("/dashboards/teacher");
+  const classes = useData("/classes");
+  const [classroom, setClassroom] = useState("");
+  const [search, setSearch] = useState("");
+  const memberships = new Map();
+  for (const c of classes.data ?? []) {
+    for (const student of c.students) {
+      if (!memberships.has(student.id)) memberships.set(student.id, []);
+      memberships.get(student.id).push(c);
+    }
+  }
   return (
     <Load state={state}>
       {(d) => {
+        const visibleStudents = d.students.filter(({ student }) =>
+          student.name.toLowerCase().includes(search.trim().toLowerCase()) &&
+          (!classroom || memberships.get(student.id)?.some((c) => String(c.id) === classroom)),
+        );
+        const classroomMastery = new Map();
+        const assessedTopics = new Set();
+        if (classroom) {
+          for (const student of visibleStudents) {
+            const latest = new Map();
+            for (const attempt of student.attempts) {
+              if (String(attempt.classRoomId) !== classroom) continue;
+              for (const topic of attempt.topics) {
+                latest.set(topic.topicId, topic);
+                assessedTopics.add(topic.topicId);
+              }
+            }
+            classroomMastery.set(student.student.id, latest);
+          }
+        }
+        const mapTopics = classroom
+          ? d.topics.filter((topic) => assessedTopics.has(topic.topicId))
+          : d.topics;
         const support = d.students.filter((s) =>
           s.mastery.some((t) => t.masteryLevel === "NEEDS_PRACTICE"),
         );
@@ -380,19 +412,39 @@ export function TeacherDashboard() {
                 title="The classroom learning map"
                 subtitle="Latest mastery by student and topic. Select a name to see their report."
               />
-              {d.students.length ? (
+              <div className="toolbar assessment-filters">
+                <Load state={classes}>
+                  {(owned) => (
+                    <label>
+                      Classroom
+                      <select value={classroom} onChange={(e) => setClassroom(e.target.value)}>
+                        <option value="">All Classrooms</option>
+                        {owned.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </label>
+                  )}
+                </Load>
+                <label>
+                  Search students
+                  <input value={search} onChange={(e) => setSearch(e.target.value)} />
+                </label>
+              </div>
+              <p className="muted" role="status">
+                {visibleStudents.length} matching {visibleStudents.length === 1 ? "student" : "students"}
+              </p>
+              {visibleStudents.length ? (
                 <CardScroll label="Classroom learning map" className="table-wrap">
                   <table className="heatmap">
                     <thead>
                       <tr>
                         <th>Student</th>
-                        {d.topics.map((t) => (
+                        {mapTopics.map((t) => (
                           <th key={t.topicId}>{t.topic}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {d.students.map((s) => (
+                      {visibleStudents.map((s) => (
                         <tr key={s.student.id}>
                           <td>
                             <Link
@@ -401,11 +453,14 @@ export function TeacherDashboard() {
                             >
                               {s.student.name} <ArrowUpRight size={13} />
                             </Link>
+                            <div className="muted">
+                              {memberships.get(s.student.id)?.map((c) => c.name).join(", ")}
+                            </div>
                           </td>
-                          {d.topics.map((t) => {
-                            const result = s.mastery.find(
-                              (m) => m.topicId === t.topicId,
-                            );
+                          {mapTopics.map((t) => {
+                            const result = classroom
+                              ? classroomMastery.get(s.student.id)?.get(t.topicId)
+                              : s.mastery.find((m) => m.topicId === t.topicId);
                             return (
                               <td key={t.topicId}>
                                 {result ? (
@@ -432,8 +487,10 @@ export function TeacherDashboard() {
                   </table>
                 </CardScroll>
               ) : (
-                <Empty title="Invite your first students">
-                  Create a class and share its join code.
+                <Empty title={d.students.length ? "No matching students" : "Invite your first students"}>
+                  {d.students.length
+                    ? "Try another classroom or search."
+                    : "Create a class and share its join code."}
                 </Empty>
               )}
               <div className="legend">

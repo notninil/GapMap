@@ -140,7 +140,8 @@ public class Dtos {
       Instant submittedAt,
       double totalScore,
       List<TopicScore> topics,
-      List<AnswerView> answers) {}
+      List<AnswerView> answers,
+      Long classRoomId) {}
 
   public record GapView(
       Long id, Long topicId, String topic, GapType gapType, Status status, Long attemptId) {}
