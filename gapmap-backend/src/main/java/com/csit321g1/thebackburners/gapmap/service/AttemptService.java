@@ -48,6 +48,12 @@ public class AttemptService {
     Assessment a = found(assessments.lockById(d.assessmentId()));
     access.classroom(a.classRoom);
     require(a.published && !a.archived, "Assessment unavailable");
+    Attempt attempt = recordSubmission(student, a, d, Instant.now(), hash);
+    paths.generateStudyPath(student.id);
+    return view(attempt);
+  }
+
+  Attempt recordSubmission(User student, Assessment a, Submission d, Instant submittedAt, String hash) {
     require(d.answers().size() == a.questions.size(), "Answer every question before submitting");
     Map<Long, Answer> answers = new HashMap<>();
     for (var answer : d.answers())
@@ -55,7 +61,7 @@ public class AttemptService {
     Attempt attempt = new Attempt();
     attempt.student = student;
     attempt.assessment = a;
-    attempt.submittedAt = Instant.now();
+    attempt.submittedAt = submittedAt;
     attempt.submissionKey = d.submissionKey();
     attempt.payloadHash = hash;
     for (var q : a.questions) {
@@ -81,8 +87,7 @@ public class AttemptService {
     attempts.saveAndFlush(attempt);
     analysis.computeTopicScores(attempt.id);
     attempts.flush();
-    paths.generateStudyPath(student.id);
-    return view(attempt);
+    return attempt;
   }
 
   public static String fingerprint(Submission d) {

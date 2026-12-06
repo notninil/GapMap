@@ -85,7 +85,8 @@ public class Dtos {
       boolean miniQuiz,
       Long topicId,
       boolean published,
-      @Size(min = 1, max = 100) @NotNull List<@NotNull @Valid QuestionInput> questions) {}
+      @Size(min = 1, max = 100) @NotNull List<@NotNull @Valid QuestionInput> questions,
+      @Size(max = 4000) String description) {}
 
   public record OptionView(Long id, String text, Boolean correct) {}
 
@@ -108,7 +109,7 @@ public class Dtos {
       boolean published,
       boolean locked,
       int questionCount,
-      List<QuestionView> questions) {}
+      List<QuestionView> questions, String description) {}
 
   public record Answer(
       @NotNull Long questionId, @NotNull Long optionId, @NotNull ConfidenceLevel confidence) {}

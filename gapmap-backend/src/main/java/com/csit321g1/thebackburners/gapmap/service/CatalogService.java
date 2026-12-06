@@ -140,7 +140,7 @@ public class CatalogService {
             a.getPublished(),
             a.getLocked(),
             Math.toIntExact(a.getQuestionCount()),
-            List.of()))
+            List.of(), a.getDescription()))
         .toList();
   }
 
@@ -180,7 +180,7 @@ public class CatalogService {
                                 .map(o -> new OptionView(o.id, o.text, teacher ? o.correct : null))
                                 .toList()))
                 .toList()
-            : List.of());
+            : List.of(), a.description);
   }
 
   public AssessmentView saveAssessment(Long id, AssessmentInput d) {
@@ -195,6 +195,7 @@ public class CatalogService {
           "This assessment has submissions. Create a new version to preserve results.");
     }
     a.title = d.title();
+    if (d.description() != null) a.description = d.description().trim();
     a.classRoom = c;
     a.createdBy = teacher;
     a.miniQuiz = d.miniQuiz();

@@ -494,6 +494,7 @@ export function AssessmentEditor() {
     classes = useData("/classes");
   const [form, setForm] = useState({
       title: "",
+      description: "",
       classRoomId: "",
       miniQuiz: false,
       topicId: "",
@@ -515,6 +516,7 @@ export function AssessmentEditor() {
         setLocked(a.locked);
         setForm({
           title: a.title,
+          description: a.description ?? "",
           classRoomId: a.classRoomId,
           miniQuiz: a.miniQuiz,
           topicId: a.topicId || "",
@@ -609,6 +611,14 @@ export function AssessmentEditor() {
                 maxLength={200}
                 value={form.title}
                 onChange={(e) => setForm({ ...form, title: e.target.value })}
+              />
+            </label>
+            <label>
+              Description
+              <textarea
+                maxLength={4000}
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
               />
             </label>
             <label>

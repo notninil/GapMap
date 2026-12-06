@@ -10,6 +10,7 @@ public interface AssessmentRepository extends JpaRepository<Assessment, Long> {
   interface AssessmentSummary {
     Long getId();
     String getTitle();
+    String getDescription();
     Long getClassRoomId();
     String getClassName();
     boolean getMiniQuiz();
@@ -20,7 +21,7 @@ public interface AssessmentRepository extends JpaRepository<Assessment, Long> {
   }
 
   String SUMMARY_QUERY = """
-      select a.id as id, a.title as title, c.id as classRoomId, c.name as className,
+      select a.id as id, a.title as title, a.description as description, c.id as classRoomId, c.name as className,
              a.miniQuiz as miniQuiz, t.id as topicId, a.published as published,
              case when exists (select 1 from Attempt x where x.assessment = a)
                   then true else false end as locked,

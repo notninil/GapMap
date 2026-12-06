@@ -1,0 +1,85 @@
+# Topic | prerequisite indices (1-based) | lesson | practice
+# Question | correct answer | first distractor | second distractor | explanation
+@ Introduction to Programming||An algorithm is a sequence of steps that solves a problem. A program expresses an algorithm in a language the computer can execute.|Write steps to find the largest of three numbers. Trace them with 8, 3, and 11.
+What is an algorithm?|A sequence of steps for solving a problem|A programming language|An error message|An algorithm describes the steps independently of the language used.
+Which Java method starts a console application?|main|start|print|The JVM starts a standard Java application at its main method.
+Which error prevents compilation?|A missing semicolon after a declaration|A wrong result from valid arithmetic|An incorrect displayed name|A missing required semicolon breaks Java syntax.
+What does debugging involve?|Finding and correcting defects|Removing every comment|Running a program once|Debugging traces unexpected behavior to its cause.
+What is a useful first step before coding a solution?|Identify inputs and outputs|Pick random instructions|Print an unrelated message|Inputs and outputs clarify the task the algorithm must solve.
+@ Variables and Data Types|1|Choose int for whole numbers, double for decimal values, and boolean for true or false. Primitive assignment copies a value.|Trace int a = 3; int b = a; a = 9; and explain the final values.
+Which type stores true or false?|boolean|double|String|A boolean holds one of two logical values.
+Which declaration can store 2.5?|double x = 2.5;|int x = 2.5;|boolean x = 2.5;|The literal 2.5 is a double and does not fit an int or boolean assignment.
+What is y after int x = 4; int y = x; x = 9;?|4|9|13|Assigning a primitive copies its value at that moment.
+Which literal is a Java char?|'A'|"A"|65.0|Single quotes surround a character literal.
+What does int count = 0; do?|Declares and initializes count|Prints the value 0|Compares count with 0|The declaration sets the data type and initial value.
+@ Operators and Expressions|2|Multiplication precedes addition. Integer division discards the fractional part, and % returns the remainder.|Predict 2 + 3 * 4, 7 / 2, and 7 % 2 before running them.
+What is 2 + 3 * 4?|14|20|24|Multiplication is evaluated before addition.
+What is 7 / 2 when both operands are int?|3|3.5|4|Integer division truncates toward zero.
+What is 7 % 3?|1|2|3|Two groups of three leave a remainder of one.
+Which operator compares two primitive values for equality?|==|=|+=|A single equals sign assigns a value.
+What is the value of x after int x = 4; x += 3;?|7|3|12|The compound addition assignment adds three and stores the result.
+@ Input and Output|2|Use Scanner to read input and System.out.println to print a value followed by a newline.|Read two integer values and print their sum on its own line.
+What does System.out.println("Hi") display?|Hi followed by a newline|Hi without a newline|The quotation marks around Hi|println ends its output with a newline.
+Which Scanner method reads an integer token?|nextInt()|nextLine()|println()|nextInt parses the next token as an integer.
+Which object reads from standard input?|new Scanner(System.in)|System.out|new Scanner(System.out)|System.in supplies input to the scanner.
+What does System.out.print("A"); System.out.print("B"); display?|AB on one line|A and B on separate lines|Only B|print leaves the cursor on the current line.
+What does System.out.println("Total: " + 4) display?|Total: 4|Total: + 4|4|String concatenation turns 4 into text and joins it to the label.
+@ Boolean Expressions||A comparison produces a boolean. Use ! to negate a condition and && to require both conditions.|Write a condition for an age between 13 and 19 inclusive and test all four boundaries.
+What is the value of 5 > 2?|true|false|5|Five is greater than two.
+What is !true?|false|true|1|Logical negation flips the boolean value.
+What is true && false?|false|true|An error|Logical AND requires both operands to be true.
+Which expression includes the endpoints 1 and 10?|x >= 1 && x <= 10|x > 1 && x < 10|x >= 1 && x >= 10|Using inclusive comparisons allows both endpoints.
+In !ready, what happens if ready is false?|The expression evaluates to true|The expression evaluates to false|ready is assigned true|Negation produces a result without assigning to the variable.
+@ If Statements|5|An if statement runs its body only when its condition is true. Braces identify all statements controlled by the condition.|Trace an if that prints a message for n > 3 using n values 2, 3, and 4.
+When does an if body run?|When its condition is true|Whenever its condition is present|Only when its condition is false|The condition controls whether the body executes.
+What prints for int n = 3; if (n > 3) { System.out.print(n); }?|Nothing|3|4|Greater than excludes a value equal to the boundary.
+Which condition checks whether n equals zero?|n == 0|n = 0|n > 0|Use the equality operator inside the condition.
+What encloses multiple statements in one if body?|Braces|Quotation marks|Square brackets|Braces group statements into a block.
+What prints for if (false) { System.out.print("A"); } System.out.print("B");?|B|AB|Nothing|The second statement is outside the conditional block.
+@ If-Else Statements|6|Exactly one branch of an if-else runs. Trace both sides of the condition to check boundary cases.|Classify a score as passing at 50 or higher and show what happens at 49 and 50.
+When does an else branch run?|When the if condition is false|Whenever the if branch runs|Before the if condition is checked|The else branch handles the remaining case.
+How many branches of a simple if-else execute?|Exactly one|Always two|Always zero|The branches cover the two possible boolean values.
+What prints for if (4 % 2 == 0) print("Even"); else print("Odd");?|Even|Odd|EvenOdd|Dividing four by two leaves no remainder.
+Which condition makes 50 count as passing?|score >= 50|score > 50|score < 50|The inclusive comparison makes the boundary pass.
+What prints for if (3 < 2) print("X"); else print("Y");?|Y|X|XY|The comparison is false, so only the else branch executes.
+@ Else-If Statements|7|An if / else if chain uses the first true condition. Put narrower higher thresholds before broader lower thresholds.|Write thresholds for A at 90, B at 80, and C below 80. Test 79, 80, and 90.
+How many branches can one if/else-if/else chain execute?|One|Two if both conditions are true|All of them|Evaluation stops at the first matching branch.
+Which score threshold should come first for A at 90 and B at 80?|score >= 90|score >= 80|score < 80|The higher threshold must be checked first because it overlaps the lower one.
+When is an else-if condition evaluated?|When earlier conditions are false|Before the initial if|After a true earlier branch|Earlier matching branches prevent later conditions from being evaluated.
+What prints for x = 8 with if (x > 2) print("A"); else if (x > 5) print("B");?|A|B|AB|The first condition is already true.
+What does a final else handle?|Cases that matched no earlier condition|Only the first condition|All cases regardless of conditions|The default branch runs after every earlier test is false.
+@ Nested Conditional Statements|8|An inner if is evaluated only after execution enters its enclosing block. Keep braces clear when nesting.|Trace access for an active member with and without a matching PIN, and for an inactive member.
+When is an inner if inside an outer if body evaluated?|After the outer condition succeeds|Before the outer condition|Even when the outer condition is false|Execution enters the enclosing body only when its condition is true.
+What prints for if (true) { if (false) print("A"); else print("B"); }?|B|A|Nothing|The outer branch is entered and the inner else runs.
+Which condition matches if (a) { if (b) { run(); } }?|a && b|a or b|!a && b|Both nested conditions must succeed for run to execute.
+Why are braces useful in nested conditionals?|They make branch ownership explicit|They make all conditions true|They make else run first|Braces show which statements belong to which conditional block.
+@ Loop Fundamentals||A loop repeats a block under a condition. Trace initialization, test, execution, and update to check when it stops.|Trace a counter from 0 to 3 and record the printed values and exit value.
+What makes a conditional loop stop normally?|Its test becomes false|Its body prints a value|Its counter has a name|A false test ends the repetition.
+What is one execution of a loop body called?|An iteration|An expression|A declaration|Each repetition of the body is an iteration.
+What risk arises if a counter never changes?|The loop may never terminate|The loop always runs once|The loop automatically increments the counter|A test that remains true can keep a loop running.
+What is the first value printed by int i=0; while (i<3) { print(i); i++; }?|0|1|3|The body prints before the update.
+What is the exit value of i in int i=0; while (i<3) { i++; }?|3|2|4|The increment reaches 3 and the next test fails.
+@ For Loops|10|A for loop groups initialization, condition, and update. Its condition runs before each iteration.|Print 0 through 4 using a for loop. Then change the bounds to print 4 through 0.
+How many times does for (int i=0; i<4; i++) run?|4|3|5|The body sees i equal to 0, 1, 2, and 3.
+When does the update expression in a normal for loop run?|After each body execution|Only once before the first test|Before the body on every iteration|The update runs after the body and before the next test.
+What does i-- do in the update expression?|Decreases i by one|Increases i by one|Sets i to zero|The decrement operator subtracts one.
+What is the first tested value in for (int i=2; i<7; i++)?|2|3|7|Initialization runs before the first test.
+Which condition visits array indices 0 through length minus one?|i < length|i <= length|i > length|Valid indices stop just before length.
+@ While Loops|10|A while loop tests before it runs. Ensure its body can change the condition or reach a deliberate exit.|Use a while loop to divide a positive integer by 2 repeatedly until it reaches 0.
+When does a while loop first check its condition?|Before executing its body|After executing its body|Only after a break|A while loop is a pre-test loop.
+How often does while (n > 0) run if n starts at 0?|Zero times|Once|Forever|The test fails before the first body execution.
+What terminates while (i < 3) { i++; } with i initially 0?|i reaches 3|i reaches 2|i becomes negative|The first failing test is 3 < 3.
+Which keyword exits a while loop immediately?|break|continue|else|break transfers control past the loop.
+What does continue do inside a while loop?|Skips the remaining body and retests|Exits the loop entirely|Restarts the program|continue transfers control to the next condition check.
+@ Do-While Loops|12|A do-while loop tests after its body, which is useful when a menu must appear before reading a choice.|Draft a menu that appears once and repeats until the user chooses Exit.
+How often does do { print("Hi"); } while (false); print Hi?|Once|Zero times|Forever|The body runs before the first false test.
+Where is the condition in a do-while loop?|After the body|Before the body|In the initialization only|The trailing while clause supplies the test.
+Which loop fits a menu that must display at least once?|do-while|A while loop whose condition starts false|An if statement with no loop|A post-test loop guarantees the first display.
+What ends a Java do-while statement?|A semicolon after the condition|A comma after the condition|An else clause|Java requires a trailing semicolon after the while condition.
+How many iterations occur in int i=0; do { i++; } while (i<3);?|3|2|4|The body increments i to 1, 2, and 3 before the test fails.
+@ Nested Loops|11,12|The inner loop normally runs through its entire range for each outer iteration. Trace the two indices as pairs.|Write two nested loops to print coordinates in a 2-by-3 grid.
+How many pairs print in two outer iterations and three inner iterations each?|6|5|3|Every outer iteration includes all three inner ones.
+Which index changes most frequently in a typical nested grid traversal?|The inner index|The outer index|Neither index changes|The inner index updates for each grid cell.
+What does an unlabeled break inside an inner loop exit?|The inner loop|Both loops|The Java process|An unlabeled break exits the closest enclosing loop.
+How many cells are visited by a complete 4-by-2 grid traversal?|8|6|4|The traversal visits two cells per row across four rows.
+For outer indices 0,1 and inner indices 0,1, which pair comes after (0,1)?|(1,0)|(1,1)|(0,0)|A new outer iteration reinitializes the inner loop.
