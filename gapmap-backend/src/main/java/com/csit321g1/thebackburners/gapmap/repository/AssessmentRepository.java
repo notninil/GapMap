@@ -23,6 +23,11 @@ public interface AssessmentRepository extends JpaRepository<Assessment, Long> {
   interface StudentAssessmentSummary extends AssessmentSummary {
     Long getAttemptId();
     Double getScore();
+    Long getCoveredTopicId();
+    String getCoveredTopic();
+    Long getPrerequisiteId();
+    String getPrerequisite();
+    MasteryLevel getPrerequisiteMastery();
   }
 
   String SUMMARY_FIELDS = """
@@ -43,18 +48,27 @@ public interface AssessmentRepository extends JpaRepository<Assessment, Long> {
       """)
   List<AssessmentSummary> listForTeacher(@Param("userId") Long userId);
 
-  @Query("select " + SUMMARY_FIELDS + """
-      , latest.id as attemptId, latest.totalScore as score
+  @Query("select distinct " + SUMMARY_FIELDS + """
+      , latest.id as attemptId, latest.totalScore as score,
+      covered.id as coveredTopicId, covered.name as coveredTopic,
+      p.id as prerequisiteId, p.name as prerequisite, r.masteryLevel as prerequisiteMastery
       from Assessment a
       join a.classRoom c
       left join a.topic t
+      left join a.questions question
+      left join Topic covered on covered.id = coalesce(question.topic.id, t.id)
+      left join covered.prerequisites p
       left join Attempt latest on latest.id = (
           select x.id from Attempt x where x.assessment = a and x.student.id = :userId
           order by x.submittedAt desc, x.id desc limit 1)
+      left join TopicResult r on r.topic = p and r.attempt.id = (
+          select n.id from TopicResult newer join newer.attempt n
+          where newer.topic = p and n.student.id = :userId
+          order by n.submittedAt desc, n.id desc limit 1)
       where a.archived = false and a.published = true
         and exists (select 1 from ClassRoom enrolled join enrolled.students s
                     where enrolled.id = c.id and s.id = :userId)
-      order by a.id
+      order by a.id, covered.id, p.id
       """)
   List<StudentAssessmentSummary> listForStudent(@Param("userId") Long userId);
 

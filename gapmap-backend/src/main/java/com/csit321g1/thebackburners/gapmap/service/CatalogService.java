@@ -131,19 +131,30 @@ public class CatalogService {
     var account = access.currentAccount();
     if (account.role() == Role.TEACHER) {
       return assessments.listForTeacher(account.id()).stream()
-          .map(a -> summary(a, null)).toList();
+          .map(a -> summary(a, List.of(), null)).toList();
     }
 
-    return assessments.listForStudent(account.id()).stream().map(row -> summary(row,
+    Map<Long, AssessmentRepository.StudentAssessmentSummary> summaries = new LinkedHashMap<>();
+    Map<Long, List<AssessmentDependency>> dependencies = new HashMap<>();
+    for (var row : assessments.listForStudent(account.id())) {
+      summaries.putIfAbsent(row.getId(), row);
+      if (row.getCoveredTopicId() != null) {
+        dependencies.computeIfAbsent(row.getId(), ignored -> new ArrayList<>())
+            .add(new AssessmentDependency(row.getCoveredTopicId(), row.getCoveredTopic(),
+                row.getPrerequisiteId(), row.getPrerequisite(), row.getPrerequisiteMastery()));
+      }
+    }
+    return summaries.values().stream().map(row -> summary(row,
+        dependencies.getOrDefault(row.getId(), List.of()),
         row.getAttemptId() == null ? null : new AssessmentPerformance(
             row.getAttemptId(), row.getScore(), analysis.classify(row.getScore())))).toList();
   }
 
   private AssessmentView summary(AssessmentRepository.AssessmentSummary a,
-      AssessmentPerformance performance) {
+      List<AssessmentDependency> dependencies, AssessmentPerformance performance) {
     return new AssessmentView(a.getId(), a.getTitle(), a.getClassRoomId(), a.getClassName(),
         a.getMiniQuiz(), a.getTopicId(), a.getPublished(), a.getLocked(),
-        Math.toIntExact(a.getQuestionCount()), List.of(), performance, a.getDescription());
+        Math.toIntExact(a.getQuestionCount()), List.of(), dependencies, performance, a.getDescription());
   }
 
   public AssessmentView assessment(Long id) {
@@ -182,7 +193,7 @@ public class CatalogService {
                                 .map(o -> new OptionView(o.id, o.text, teacher ? o.correct : null))
                                 .toList()))
                 .toList()
-            : List.of(), null, a.description);
+            : List.of(), List.of(), null, a.description);
   }
 
   public AssessmentView saveAssessment(Long id, AssessmentInput d) {

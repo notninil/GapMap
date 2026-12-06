@@ -33,6 +33,38 @@ const masteryLevels = {
 const assessmentMastery = (assessment) =>
   assessment.performance?.masteryLevel ?? "NOT_YET_TAKEN";
 
+function AssessmentPrerequisites({ dependencies }) {
+  const required = dependencies.filter((row) => row.prerequisiteId != null);
+  if (!required.length) return <p className="muted">No prerequisites</p>;
+  if (required.length === 1) {
+    return <p><Prerequisite row={required[0]} /></p>;
+  }
+  return (
+    <details className="assessment-prerequisites">
+      <summary>Prerequisites ({required.length})</summary>
+      <ul>
+        {required.map((row) => (
+          <li key={row.topicId + ":" + row.prerequisiteId}>
+            <Prerequisite row={row} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function Prerequisite({ row }) {
+  return (
+    <>
+      {row.topic} requires {row.prerequisite}.{" "}
+      <span className="muted">Prerequisite mastery</span>{" "}
+      <span className={"badge " + (row.prerequisiteMastery?.toLowerCase() ?? "")}>
+        {masteryLevels[row.prerequisiteMastery] ?? "Not yet assessed"}
+      </span>
+    </>
+  );
+}
+
 export function Assessments() {
   const state = useData("/assessments"),
     { user } = useAuth();
@@ -195,6 +227,7 @@ export function Assessments() {
                         {a.description && <p>{a.description}</p>}
                         {!teacher && (
                           <>
+                            <p>Topics: {[...new Set(a.dependencies.map((row) => row.topic))].join(", ")}</p>
                             <p>
                               Assessment mastery:{" "}
                               <span className={"badge " + assessmentMastery(a).toLowerCase()}>
@@ -206,6 +239,7 @@ export function Assessments() {
                             ) : (
                               <p className="muted">Available</p>
                             )}
+                            <AssessmentPrerequisites dependencies={a.dependencies} />
                           </>
                         )}
                         <div className="assessment-meta">

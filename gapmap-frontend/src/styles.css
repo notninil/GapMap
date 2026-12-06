@@ -3454,3 +3454,11 @@ a.primary.full {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
+
+.assessment-prerequisites {
+  margin-block: 0.75rem;
+}
+
+.assessment-prerequisites summary {
+  cursor: pointer;
+}

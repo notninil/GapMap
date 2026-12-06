@@ -101,6 +101,9 @@ public class Dtos {
 
   public record AssessmentPerformance(Long attemptId, double score, MasteryLevel masteryLevel) {}
 
+  public record AssessmentDependency(Long topicId, String topic, Long prerequisiteId,
+      String prerequisite, MasteryLevel prerequisiteMastery) {}
+
   public record AssessmentView(
       Long id,
       String title,
@@ -111,7 +114,7 @@ public class Dtos {
       boolean published,
       boolean locked,
       int questionCount,
-      List<QuestionView> questions,
+      List<QuestionView> questions, List<AssessmentDependency> dependencies,
       AssessmentPerformance performance, String description) {}
 
   public record Answer(
