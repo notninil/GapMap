@@ -27,6 +27,13 @@ export function Assessments() {
   const state = useData("/assessments"),
     { user } = useAuth();
   const teacher = user.role === "TEACHER";
+  const classes = useData(teacher ? null : "/classes");
+  const [classroom, setClassroom] = useState("");
+  function resetFilters() {
+    setClassroom("");
+    setSearch("");
+    setFilter("ALL");
+  }
   const [search, setSearch] = useState(""),
     [filter, setFilter] = useState("ALL"),
     [error, setError] = useState(""),
@@ -97,77 +104,106 @@ export function Assessments() {
           />
         </label>
       </div>
+      {!teacher && (
+        <div className="toolbar assessment-filters">
+          <Load state={classes}>
+            {(enrolled) => (
+              <label>
+                Classroom
+                <select value={classroom} onChange={(e) => setClassroom(e.target.value)}>
+                  <option value="">All Classrooms</option>
+                  {enrolled.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </label>
+            )}
+          </Load>
+          <button className="secondary" onClick={resetFilters}>Reset filters</button>
+        </div>
+      )}
       <ErrorBox error={error} />
       <Load state={state}>
         {(data) => {
-          const list = data.filter(
+          const classAssessments = data.filter((a) =>
+            !classroom || String(a.classRoomId) === classroom,
+          );
+          const list = classAssessments.filter(
             (a) =>
-              a.title.toLowerCase().includes(search.toLowerCase()) &&
+              a.title.toLowerCase().includes(search.trim().toLowerCase()) &&
               (filter === "ALL" || a.miniQuiz === (filter === "MINI")),
           );
-          return list.length ? (
-            <div className="assessment-grid">
-              {list.map((a) => (
-                <article className="card assessment-card" key={a.id}>
-                  <div className="row">
-                    <div className="icon-box">
-                      <ClipboardList />
-                    </div>
-                    <Badge
-                      value={
-                        a.miniQuiz
-                          ? "MINI_QUIZ"
-                          : teacher && !a.published
-                            ? "DRAFT"
-                            : "ASSESSMENT"
-                      }
-                    />
+          return (
+            <>
+              {!teacher && (
+                <>
+                  <p className="muted" role="status">
+                    {list.length} matching {list.length === 1 ? "assessment" : "assessments"}
+                  </p>
+                </>
+              )}
+              {list.length ? (
+                  <div className="assessment-grid">
+                    {list.map((a) => (
+                      <article className="card assessment-card" key={a.id}>
+                        <div className="row">
+                          <div className="icon-box">
+                            <ClipboardList />
+                          </div>
+                          <Badge
+                            value={
+                              teacher && !a.published
+                                ? "DRAFT"
+                                : a.miniQuiz ? "MINI_QUIZ" : "ASSESSMENT"
+                            }
+                          />
+                        </div>
+                        <h2>{a.title}</h2>
+                        <p>{a.className}</p>
+                        {a.description && <p>{a.description}</p>}
+                        <div className="assessment-meta">
+                          <span>
+                            <ClipboardList size={14} />
+                            {a.questionCount} questions
+                          </span>
+                          <span>
+                            <Clock size={14} />
+                            {Math.max(3, a.questionCount)} min approx.
+                          </span>
+                        </div>
+                        {teacher ? (
+                          <div className="row">
+                            <Link
+                              className="secondary"
+                              to={"/assessments/" + a.id + "/edit"}
+                            >
+                              {a.locked ? <Lock size={15} /> : <Pencil size={15} />}{" "}
+                              {a.locked ? "View / duplicate" : "Edit assessment"}
+                            </Link>
+                            <button
+                              className="icon-button danger"
+                              aria-label={"Delete " + a.title}
+                              disabled={busy === a.id}
+                              onClick={() => remove(a)}
+                            >
+                              <Trash2 size={17} />
+                            </button>
+                          </div>
+                        ) : (
+                          <Link className="secondary full" to={"/quiz/" + a.id}>
+                            {a.miniQuiz ? "Check understanding" : "Start assessment"}{" "}
+                            <ArrowRight size={17} />
+                          </Link>
+                        )}
+                      </article>
+                    ))}
                   </div>
-                  <h2>{a.title}</h2>
-                  <p>{a.className}</p>
-                  <div className="assessment-meta">
-                    <span>
-                      <ClipboardList size={14} />
-                      {a.questionCount} questions
-                    </span>
-                    <span>
-                      <Clock size={14} />
-                      {Math.max(3, a.questionCount)} min approx.
-                    </span>
-                  </div>
-                  {teacher ? (
-                    <div className="row">
-                      <Link
-                        className="secondary"
-                        to={"/assessments/" + a.id + "/edit"}
-                      >
-                        {a.locked ? <Lock size={15} /> : <Pencil size={15} />}{" "}
-                        {a.locked ? "View / duplicate" : "Edit assessment"}
-                      </Link>
-                      <button
-                        className="icon-button danger"
-                        aria-label={"Delete " + a.title}
-                        disabled={busy === a.id}
-                        onClick={() => remove(a)}
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
-                  ) : (
-                    <Link className="secondary full" to={"/quiz/" + a.id}>
-                      {a.miniQuiz ? "Check understanding" : "Start assessment"}{" "}
-                      <ArrowRight size={17} />
-                    </Link>
-                  )}
-                </article>
-              ))}
-            </div>
-          ) : (
-            <Empty title="No assessments found">
-              {teacher
-                ? "Create an assessment to get started."
-                : "Join a class using your teacher’s code, or try another search."}
-            </Empty>
+                ) : (
+                  <Empty title="No assessments found">
+                    {teacher
+                      ? "Create an assessment to get started."
+                      : "Try changing your filters or join a class using your teacher's code."}
+                  </Empty>
+              )}
+            </>
           );
         }}
       </Load>
