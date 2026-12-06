@@ -166,7 +166,7 @@ db_query() {
 
 phase='database schema and privilege checks'
 [[ $(db_query "select current_setting('server_version_num')::int / 10000") == 17 ]]
-[[ $(db_query "select string_agg(version, ',' order by installed_rank) from gapmap.flyway_schema_history where success") == 1,2,3 ]]
+[[ $(db_query "select string_agg(version, ',' order by installed_rank) from gapmap.flyway_schema_history where success") == 1,2,3,4 ]]
 [[ $(db_query "select count(*) from information_schema.tables where table_schema='gapmap' and table_name <> 'flyway_schema_history'") == 15 ]]
 [[ $(db_query "
   select not (rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls)
@@ -182,7 +182,7 @@ phase='database schema and privilege checks'
      and not has_sequence_privilege('gapmap_app.validation', c.oid, 'UPDATE'))
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where c.relkind='S' and n.nspname='gapmap'") == t ]]
-echo 'PostgreSQL 17 has the 15 application tables, Flyway V1–V3, and a restricted runtime role.'
+echo 'PostgreSQL 17 has the 15 application tables, Flyway V1–V4, and a restricted runtime role.'
 
 export SUPABASE_DB_PASSWORD="$RUNTIME_PASSWORD"
 export SUPABASE_DB_CA_PEM_B64

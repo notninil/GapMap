@@ -77,6 +77,7 @@ interpret existing application JWTs. No frontend Supabase SDK or API key is need
 2. `V2__enum_checks_and_indexes.sql`: varchar enum checks and relationship/query
    indexes, preserving current nullable enum mappings.
 3. `V3__private_schema_permissions.sql`: restrict exposure and grant runtime access.
+4. `V4__assessment_description.sql`: add an optional assessment description.
 
 PostgreSQL types replace MySQL auto_increment, bit, inline enum, datetime and
 engine clauses. Instant values use timestamp(6) with time zone; scores retain
@@ -89,6 +90,35 @@ location is isolated, clean is disabled, automatic baselining is disabled, and
 schema auto-creation is disabled. A nonempty unmanaged schema must be reviewed,
 not silently baselined. Never edit an already-applied migration; add a version.
 No seed data or data-import SQL is included.
+
+## Final presentation demo seed
+
+The dedicated seed uses the six accounts under `@final-demo-v2.gapmap.test` and
+class codes `GMV2PF60`, `GMV2CS60`, and `GMV2LI60`. It runs only when
+`app.final-demo.mode` is configured. A partial namespace collision aborts the
+run. Applying the seed twice to a fully seeded namespace leaves existing
+accounts, passwords, enrollment, assessments, and progress intact.
+
+On an isolated PostgreSQL database with V1 through V4 applied, start the
+built backend with its PostgreSQL JDBC connection settings and:
+
+```powershell
+$env:SEED_DATA = 'false'
+java -jar target/gapmap-1.0.0.jar --app.final-demo.mode=plan --spring.jpa.hibernate.ddl-auto=validate --spring.jpa.properties.hibernate.default_schema=gapmap --spring.sql.init.mode=never
+```
+
+The startup log inventories accounts, class membership, quizzes, materials,
+prerequisites, and planned answers. The plan performs no writes. Stop the
+process after reviewing it. For local provisioning, supply a strong
+`FINAL_DEMO_PASSWORD` through the environment and change `plan` to `apply`.
+Use a separate password for any shared installation. Once seeding succeeds,
+start the application normally with no seed mode.
+
+Shared Supabase requires separate approval before application of the V4
+migration or any demo seed writes. Use the existing Supabase runtime profile
+and restricted application role for the seed. Run the read-only `plan`
+first against the approved target, review the inventory, and use `apply`
+only after approval. Keep Flyway off during both seed modes.
 
 ## Backup, rehearsal and cutover (future approved work)
 

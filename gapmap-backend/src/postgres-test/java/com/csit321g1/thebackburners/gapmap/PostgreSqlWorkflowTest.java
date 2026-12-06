@@ -68,7 +68,7 @@ class PostgreSqlWorkflowTest extends WorkflowIntegrationTest {
          var rows = s.executeQuery("select version from gapmap.flyway_schema_history where success order by installed_rank")) {
       var versions = new ArrayList<String>();
       while (rows.next()) versions.add(rows.getString(1));
-      assertEquals(List.of("1", "2", "3"), versions);
+      assertEquals(List.of("1", "2", "3", "4"), versions);
     }
     try (var c = DriverManager.getConnection(postgres.getJdbcUrl(), "gapmap_test_app", "runtime-test-only");
          var s = c.createStatement()) {
