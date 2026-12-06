@@ -14,6 +14,7 @@ import com.csit321g1.thebackburners.gapmap.repository.*;
 @Transactional
 public class CatalogService {
   final AccessService access;
+  final AnalysisService analysis;
   final TopicRepository topics;
   final ClassRoomRepository classes;
   final AssessmentRepository assessments;
@@ -26,7 +27,8 @@ public class CatalogService {
       ClassRoomRepository c,
       AssessmentRepository q,
       AttemptRepository at,
-      LearningMaterialRepository m) {
+      LearningMaterialRepository m, AnalysisService analysis) {
+    this.analysis = analysis;
     access = a;
     topics = t;
     classes = c;
@@ -124,24 +126,24 @@ public class CatalogService {
     topics.flush();
   }
 
+  @Transactional(readOnly = true)
   public List<AssessmentView> assessments() {
     var account = access.currentAccount();
-    var summaries = account.role() == Role.TEACHER
-        ? assessments.listForTeacher(account.id())
-        : assessments.listForStudent(account.id());
-    return summaries.stream()
-        .map(a -> new AssessmentView(
-            a.getId(),
-            a.getTitle(),
-            a.getClassRoomId(),
-            a.getClassName(),
-            a.getMiniQuiz(),
-            a.getTopicId(),
-            a.getPublished(),
-            a.getLocked(),
-            Math.toIntExact(a.getQuestionCount()),
-            List.of(), a.getDescription()))
-        .toList();
+    if (account.role() == Role.TEACHER) {
+      return assessments.listForTeacher(account.id()).stream()
+          .map(a -> summary(a, null)).toList();
+    }
+
+    return assessments.listForStudent(account.id()).stream().map(row -> summary(row,
+        row.getAttemptId() == null ? null : new AssessmentPerformance(
+            row.getAttemptId(), row.getScore(), analysis.classify(row.getScore())))).toList();
+  }
+
+  private AssessmentView summary(AssessmentRepository.AssessmentSummary a,
+      AssessmentPerformance performance) {
+    return new AssessmentView(a.getId(), a.getTitle(), a.getClassRoomId(), a.getClassName(),
+        a.getMiniQuiz(), a.getTopicId(), a.getPublished(), a.getLocked(),
+        Math.toIntExact(a.getQuestionCount()), List.of(), performance, a.getDescription());
   }
 
   public AssessmentView assessment(Long id) {
@@ -180,7 +182,7 @@ public class CatalogService {
                                 .map(o -> new OptionView(o.id, o.text, teacher ? o.correct : null))
                                 .toList()))
                 .toList()
-            : List.of(), a.description);
+            : List.of(), null, a.description);
   }
 
   public AssessmentView saveAssessment(Long id, AssessmentInput d) {

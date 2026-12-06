@@ -3442,3 +3442,15 @@ a.primary.full {
 .assessment-filters label {
   min-width: min(12rem, 100%);
 }
+
+.assessment-mastery-summary,
+.assessment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.assessment-mastery-summary [aria-pressed="true"] {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

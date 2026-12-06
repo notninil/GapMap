@@ -23,14 +23,26 @@ import {
   Empty,
   ErrorBox,
 } from "../components/UI";
+const masteryLevels = {
+  STRONG: "Strong",
+  DEVELOPING: "Developing",
+  NEEDS_PRACTICE: "Needs Practice",
+  NOT_YET_TAKEN: "Not Yet Taken",
+};
+
+const assessmentMastery = (assessment) =>
+  assessment.performance?.masteryLevel ?? "NOT_YET_TAKEN";
+
 export function Assessments() {
   const state = useData("/assessments"),
     { user } = useAuth();
   const teacher = user.role === "TEACHER";
   const classes = useData(teacher ? null : "/classes");
   const [classroom, setClassroom] = useState("");
+  const [mastery, setMastery] = useState("");
   function resetFilters() {
     setClassroom("");
+    setMastery("");
     setSearch("");
     setFilter("ALL");
   }
@@ -117,6 +129,15 @@ export function Assessments() {
               </label>
             )}
           </Load>
+          <label>
+            Assessment mastery
+            <select value={mastery} onChange={(e) => setMastery(e.target.value)}>
+              <option value="">All Mastery Levels</option>
+              {Object.entries(masteryLevels).map(([value, name]) => (
+                <option key={value} value={value}>{name}</option>
+              ))}
+            </select>
+          </label>
           <button className="secondary" onClick={resetFilters}>Reset filters</button>
         </div>
       )}
@@ -128,6 +149,7 @@ export function Assessments() {
           );
           const list = classAssessments.filter(
             (a) =>
+              (!mastery || assessmentMastery(a) === mastery) &&
               a.title.toLowerCase().includes(search.trim().toLowerCase()) &&
               (filter === "ALL" || a.miniQuiz === (filter === "MINI")),
           );
@@ -135,6 +157,18 @@ export function Assessments() {
             <>
               {!teacher && (
                 <>
+                  <div className="assessment-mastery-summary" aria-label="Assessment mastery summary">
+                    {Object.entries(masteryLevels).map(([value, name]) => (
+                      <button
+                        key={value}
+                        className={"badge " + value.toLowerCase()}
+                        aria-pressed={mastery === value}
+                        onClick={() => setMastery(mastery === value ? "" : value)}
+                      >
+                        {name} ({classAssessments.filter((a) => assessmentMastery(a) === value).length})
+                      </button>
+                    ))}
+                  </div>
                   <p className="muted" role="status">
                     {list.length} matching {list.length === 1 ? "assessment" : "assessments"}
                   </p>
@@ -159,6 +193,21 @@ export function Assessments() {
                         <h2>{a.title}</h2>
                         <p>{a.className}</p>
                         {a.description && <p>{a.description}</p>}
+                        {!teacher && (
+                          <>
+                            <p>
+                              Assessment mastery:{" "}
+                              <span className={"badge " + assessmentMastery(a).toLowerCase()}>
+                                {masteryLevels[assessmentMastery(a)]}
+                              </span>
+                            </p>
+                            {a.performance ? (
+                              <p>Completed &middot; Latest score: {Number(a.performance.score.toFixed(2))}%</p>
+                            ) : (
+                              <p className="muted">Available</p>
+                            )}
+                          </>
+                        )}
                         <div className="assessment-meta">
                           <span>
                             <ClipboardList size={14} />
@@ -188,10 +237,17 @@ export function Assessments() {
                             </button>
                           </div>
                         ) : (
-                          <Link className="secondary full" to={"/quiz/" + a.id}>
-                            {a.miniQuiz ? "Check understanding" : "Start assessment"}{" "}
-                            <ArrowRight size={17} />
-                          </Link>
+                          <div className="assessment-actions">
+                            {a.performance && (
+                              <Link className="secondary full" to={"/results/" + a.performance.attemptId}>
+                                View Results
+                              </Link>
+                            )}
+                            <Link className="secondary full" to={"/quiz/" + a.id}>
+                              {a.performance ? "Retake" : a.miniQuiz ? "Check understanding" : "Start assessment"}
+                              <ArrowRight size={17} />
+                            </Link>
+                          </div>
                         )}
                       </article>
                     ))}

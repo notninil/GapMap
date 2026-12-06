@@ -99,6 +99,8 @@ public class Dtos {
       String explanation,
       List<OptionView> options) {}
 
+  public record AssessmentPerformance(Long attemptId, double score, MasteryLevel masteryLevel) {}
+
   public record AssessmentView(
       Long id,
       String title,
@@ -109,7 +111,8 @@ public class Dtos {
       boolean published,
       boolean locked,
       int questionCount,
-      List<QuestionView> questions, String description) {}
+      List<QuestionView> questions,
+      AssessmentPerformance performance, String description) {}
 
   public record Answer(
       @NotNull Long questionId, @NotNull Long optionId, @NotNull ConfidenceLevel confidence) {}
