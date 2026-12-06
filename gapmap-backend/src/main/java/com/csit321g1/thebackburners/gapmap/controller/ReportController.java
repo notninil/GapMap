@@ -43,23 +43,25 @@ public class ReportController {
 
   @GetMapping("/gaps")
   @PreAuthorize("hasRole('STUDENT')")
-  public List<GapView> gaps() {
-    return reports.studentGaps();
+  public List<GapView> gaps(@RequestParam(required = false) Long classroomId) {
+    return reports.studentGaps(classroomId);
   }
 
   @PostMapping("/recommendations/refresh")
   @PreAuthorize("hasRole('STUDENT')")
   @org.springframework.transaction.annotation.Transactional
-  public List<RecommendationView> refresh() {
+  public List<RecommendationView> refresh(@RequestParam(required = false) Long classroomId) {
     var u = access.lockCurrent(Role.STUDENT);
-    paths.generateStudyPath(u.id);
-    return reports.report(u.id).recommendations();
+    reports.requireEnrollment(u.id, classroomId);
+    if (classroomId == null) paths.generateStudyPath(u.id);
+    else paths.generateStudyPath(u.id, classroomId);
+    return reports.studentRecommendations(classroomId);
   }
 
   @GetMapping("/recommendations")
   @PreAuthorize("hasRole('STUDENT')")
-  public List<RecommendationView> recommendations() {
-    return reports.studentRecommendations();
+  public List<RecommendationView> recommendations(@RequestParam(required = false) Long classroomId) {
+    return reports.studentRecommendations(classroomId);
   }
 
   public record Completion(boolean done) {}

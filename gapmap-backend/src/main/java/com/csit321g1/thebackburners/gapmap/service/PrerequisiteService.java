@@ -20,12 +20,21 @@ public class PrerequisiteService {
   }
 
   public Map<Long, TopicResult> latest(Long studentId) {
+    return latestResults(results.findByAttemptStudentIdOrderByAttemptSubmittedAtDescAttemptIdDesc(studentId));
+  }
+
+  public Map<Long, TopicResult> latest(Long studentId, Long classRoomId) {
     Map<Long, TopicResult> map = new LinkedHashMap<>();
-    results
-        .findByAttemptStudentIdOrderByAttemptSubmittedAtDescAttemptIdDesc(studentId)
-        .forEach(r -> map.putIfAbsent(r.topic.id, r));
+    results.latestInClassroom(studentId, classRoomId).forEach(r -> map.putIfAbsent(r.topic.id, r));
     return map;
   }
+
+  private static Map<Long, TopicResult> latestResults(List<TopicResult> rows) {
+    Map<Long, TopicResult> map = new LinkedHashMap<>();
+    rows.forEach(r -> map.putIfAbsent(r.topic.id, r));
+    return map;
+  }
+
 
   @Transactional(readOnly = true)
   public List<Topic> findRootGaps(Long studentId, Long topicId) {
