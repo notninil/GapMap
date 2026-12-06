@@ -2,6 +2,7 @@ package com.csit321g1.thebackburners.gapmap.repository;
 
 import java.util.*;
 import org.springframework.data.jpa.repository.*;
+import org.springframework.data.repository.query.Param;
 
 import com.csit321g1.thebackburners.gapmap.entity.*;
 
