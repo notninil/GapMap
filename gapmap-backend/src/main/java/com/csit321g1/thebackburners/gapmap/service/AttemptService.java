@@ -49,7 +49,7 @@ public class AttemptService {
     access.classroom(a.classRoom);
     require(a.published && !a.archived, "Assessment unavailable");
     Attempt attempt = recordSubmission(student, a, d, Instant.now(), hash);
-    paths.generateStudyPath(student.id);
+    paths.generateStudyPath(student.id, a.classRoom.id);
     return view(attempt);
   }
 

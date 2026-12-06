@@ -21,6 +21,7 @@ public class ReportService {
   final AssessmentRepository assessments;
   final TeacherDashboardQueries dashboard;
   final StudentReportQueries studentReports;
+  final ClassRoomRepository classrooms;
 
   public ReportService(
       AccessService ac,
@@ -28,13 +29,15 @@ public class ReportService {
       RecommendationRepository r,
       AssessmentRepository as,
       TeacherDashboardQueries dashboard,
-      StudentReportQueries studentReports) {
+      StudentReportQueries studentReports,
+      ClassRoomRepository classrooms) {
     access = ac;
     users = u;
     recommendations = r;
     assessments = as;
     this.dashboard = dashboard;
     this.studentReports = studentReports;
+    this.classrooms = classrooms;
   }
 
   @Transactional(readOnly = true)
@@ -45,13 +48,23 @@ public class ReportService {
   }
 
   @Transactional(readOnly = true)
-  public List<GapView> studentGaps() {
-    return studentReports.gaps(currentStudent().id(), null);
+  public List<GapView> studentGaps(Long classroomId) {
+    Long studentId = currentStudent().id();
+    requireEnrollment(studentId, classroomId);
+    return studentReports.gaps(studentId, null, classroomId);
   }
 
   @Transactional(readOnly = true)
-  public List<RecommendationView> studentRecommendations() {
-    return studentReports.recommendations(currentStudent().id(), null);
+  public List<RecommendationView> studentRecommendations(Long classroomId) {
+    Long studentId = currentStudent().id();
+    requireEnrollment(studentId, classroomId);
+    return studentReports.recommendations(studentId, null, classroomId);
+  }
+
+  public void requireEnrollment(Long studentId, Long classroomId) {
+    if (classroomId != null && !classrooms.existsByIdAndStudentsId(classroomId, studentId)) {
+      throw new org.springframework.security.access.AccessDeniedException("Join this class first");
+    }
   }
 
   private AuthenticatedAccount currentStudent() {
@@ -202,6 +215,7 @@ public class ReportService {
     if (!r.student.id.equals(student.id))
       throw new org.springframework.security.access.AccessDeniedException(
           "This recommendation belongs to another student");
+    requireEnrollment(student.id, r.gap.attempt.assessment.classRoom.id);
     require(activeRecommendation(r), "This recommendation is no longer active");
     r.status = done ? Status.DONE : Status.PENDING;
     return recommendationView(r);

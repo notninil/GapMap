@@ -7,4 +7,8 @@ import com.csit321g1.thebackburners.gapmap.entity.*;
 
 public interface LearningGapRepository extends JpaRepository<LearningGap, Long> {
   List<LearningGap> findByStudentIdOrderByIdDesc(Long id);
+
+  @EntityGraph(attributePaths = "topic")
+  List<LearningGap> findByStudentIdAndAttemptAssessmentClassRoomIdOrderByIdDesc(
+      Long studentId, Long classRoomId);
 }

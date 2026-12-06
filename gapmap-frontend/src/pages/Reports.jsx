@@ -795,20 +795,51 @@ export function Results() {
   );
 }
 export function StudyPath() {
-  const state = useData("/dashboards/student"),
-    quizzes = useData("/assessments");
+  const classes = useData("/classes");
+  const [selectedClassroom, setSelectedClassroom] = useState(() => {
+    try {
+      return sessionStorage.getItem("gapmap-selected-learning-classroom") || "";
+    } catch {
+      return "";
+    }
+  });
+  const gaps = useData(selectedClassroom ? `/gaps?classroomId=${selectedClassroom}` : null);
+  const recommendations = useData(
+    selectedClassroom ? `/recommendations?classroomId=${selectedClassroom}` : null,
+  );
+  const quizzes = useData("/assessments");
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const requestInFlight = useRef(false);
 
+  useEffect(() => {
+    if (!classes.data?.length) return;
+    if (
+      selectedClassroom &&
+      classes.data.some((c) => String(c.id) === selectedClassroom)
+    ) return;
+    const enrolled = [...classes.data].sort((a, b) =>
+      a.id === b.id ? a.name.localeCompare(b.name) : a.id - b.id
+    );
+    setSelectedClassroom(String(enrolled[0].id));
+  }, [classes.data, selectedClassroom]);
+
+  useEffect(() => {
+    if (!selectedClassroom) return;
+    try {
+      sessionStorage.setItem("gapmap-selected-learning-classroom", selectedClassroom);
+    } catch {}
+  }, [selectedClassroom]);
+
   async function updatePath(request) {
-    if (requestInFlight.current || state.loading) return;
+    if (requestInFlight.current || gaps.loading || recommendations.loading) return;
     requestInFlight.current = true;
     setBusy(true);
     setError("");
     try {
       await request();
-      state.reload();
+      gaps.reload();
+      recommendations.reload();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -818,86 +849,146 @@ export function StudyPath() {
   }
 
   function toggle(activity) {
-    updatePath(() => api.patch("/recommendations/" + activity.id, {
-      done: activity.status !== "DONE",
-    }));
+    updatePath(() =>
+      api.patch("/recommendations/" + activity.id, {
+        done: activity.status !== "DONE",
+      })
+    );
   }
 
   return (
-    <Load state={state.data ? { ...state, loading: false } : state}>
-      {(d) => {
-        const done = d.recommendations.filter(
-          (r) => r.status === "DONE",
-        ).length;
-        return (
-          <>
-            <Heading
-              eyebrow="YOUR PERSONALIZED STUDY PATH"
-              title="A little direction goes a long way."
-              description="Start with the foundations. Build toward the bigger picture."
-            >
-              <button
-                className="secondary"
-                disabled={busy || state.loading}
-                onClick={() => updatePath(() => api.post("/recommendations/refresh"))}
-              >
-                Refresh learning path
-              </button>
-            </Heading>
-            <div className="path-summary">
-              <div className="icon-box">
-                <Route />
-              </div>
-              <div>
-                <h2>
-                  {done} of {d.recommendations.length} activities complete
-                </h2>
-                <p>
-                  Root gaps first, then direct gaps, then possible
-                  misconceptions.
-                </p>
-              </div>
-              <span className="score-pill">
-                {d.recommendations.length
-                  ? Math.round((done / d.recommendations.length) * 100)
-                  : 0}
-                %
-              </span>
-            </div>
-            <ErrorBox error={error} />
-            {d.gaps.length > 0 && (
-              <div className="gap-chips study-path-topics">
-                {d.gaps.map((g) => (
-                  <div key={g.id}>
-                    <strong>{g.topic}</strong>
-                    <Badge value={g.gapType} />
-                  </div>
-                ))}
-              </div>
-            )}
-            {!d.recommendations.length && (
-              <Empty
-                title={
-                  d.gaps.length
-                    ? "Materials are being prepared"
-                    : "Your next step starts with an assessment"
-                }
-              >
-                {d.gaps.length
-                  ? "Your teacher has not added materials for these gaps yet."
-                  : "Complete an assessment to receive a study path."}
-              </Empty>
-            )}
-            {d.recommendations.length > 0 && (
-              <LearningJourney
-                activities={d.recommendations}
-                quizzes={quizzes.data}
-                busy={busy || state.loading}
-                onToggle={toggle}
-                error={error}
+    <Load state={classes}>
+      {(enrolled) => {
+        if (!enrolled.length) {
+          return (
+            <>
+              <Heading
+                eyebrow="YOUR PERSONALIZED STUDY PATH"
+                title="A little direction goes a long way."
+                description="Start with the foundations. Build toward the bigger picture."
               />
-            )}
-          </>
+              <Empty title="Join a classroom to begin">
+                Enroll in a classroom to receive a personalized learning journey.
+              </Empty>
+            </>
+          );
+        }
+        const selected = enrolled.find((c) => String(c.id) === selectedClassroom);
+        const pathState = gaps.loading || recommendations.loading
+          ? { loading: true }
+          : gaps.error
+            ? { loading: false, error: gaps.error }
+            : recommendations.error
+              ? { loading: false, error: recommendations.error }
+              : { loading: false, data: { gaps: gaps.data || [], recommendations: recommendations.data || [] } };
+        return (
+          <Load state={pathState}>
+            {(d) => {
+              const done = d.recommendations.filter((r) => r.status === "DONE").length;
+              const percentage = d.recommendations.length
+                ? Math.round((done / d.recommendations.length) * 100)
+                : 0;
+              const uniqueGaps = [...new Map(
+                d.gaps.map((g) => [`${g.topicId}:${g.gapType}`, g]),
+              ).values()];
+              const grouped = [
+                ["ROOT", "Root Gaps", "Strengthen foundational concepts first."],
+                ["DIRECT", "Direct Gaps", "Improve topics that require additional practice."],
+                ["MISCONCEPTION", "Possible Misconceptions",
+                  "Review concepts that may have been misunderstood."],
+              ].map(([type, title, subtitle]) => [
+                type,
+                title,
+                subtitle,
+                uniqueGaps
+                  .filter((g) => g.gapType === type)
+                  .sort((a, b) => a.topic.localeCompare(b.topic) || a.topicId - b.topicId),
+              ]);
+              return (
+                <>
+                  <Heading
+                    eyebrow="YOUR PERSONALIZED STUDY PATH"
+                    title="A little direction goes a long way."
+                    description="Start with the foundations. Build toward the bigger picture."
+                  >
+                    <button
+                      className="secondary"
+                      disabled={busy || gaps.loading || recommendations.loading}
+                      onClick={() =>
+                        updatePath(() =>
+                          api.post(`/recommendations/refresh?classroomId=${selectedClassroom}`)
+                        )
+                      }
+                    >
+                      Refresh learning path
+                    </button>
+                  </Heading>
+                  <div className="toolbar assessment-filters study-path-classroom">
+                    <label>
+                      Classroom
+                      <select
+                        value={selectedClassroom}
+                        onChange={(event) => setSelectedClassroom(event.target.value)}
+                      >
+                        {enrolled.map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {selected && <span className="muted">{selected.name}</span>}
+                  </div>
+                  <div className="path-summary">
+                    <div className="icon-box"><Route /></div>
+                    <div>
+                      <h2>{done} of {d.recommendations.length} activities complete</h2>
+                      <p>Root gaps first, then direct gaps, then possible misconceptions.</p>
+                    </div>
+                    <span className="score-pill">{percentage}%</span>
+                  </div>
+                  <ErrorBox error={error} />
+                  <div className="learning-gap-sections">
+                    {grouped.map(([type, title, subtitle, items]) => (
+                      <section className="card learning-gap-section" key={type}>
+                        <CardTitle title={`${title} (${items.length})`} subtitle={subtitle} />
+                        {items.length ? (
+                          <CardScroll label={title}>
+                            <div className="gap-chips study-path-topics">
+                              {items.map((g) => (
+                                <div key={`${g.topicId}:${g.gapType}`}>
+                                  <strong>{g.topic}</strong>
+                                  <Badge value={g.gapType} />
+                                </div>
+                              ))}
+                            </div>
+                          </CardScroll>
+                        ) : (
+                          <Empty title={`No ${title.toLowerCase()}`} />
+                        )}
+                      </section>
+                    ))}
+                  </div>
+                  {!d.recommendations.length && (
+                    <Empty
+                      title={d.gaps.length ? "Materials are being prepared" : "Your next step starts with an assessment"}
+                    >
+                      {d.gaps.length
+                        ? "Your teacher has not added materials for these gaps yet."
+                        : "Complete an assessment to receive a study path."}
+                    </Empty>
+                  )}
+                  {d.recommendations.length > 0 && (
+                    <LearningJourney
+                      activities={d.recommendations}
+                      quizzes={quizzes.data}
+                      busy={busy || gaps.loading || recommendations.loading}
+                      onToggle={toggle}
+                      error={error}
+                    />
+                  )}
+                </>
+              );
+            }}
+          </Load>
         );
       }}
     </Load>

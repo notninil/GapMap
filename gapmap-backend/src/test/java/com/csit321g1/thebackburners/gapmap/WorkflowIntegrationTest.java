@@ -1778,6 +1778,14 @@ class WorkflowIntegrationTest {
   }
 
   private long measureSelects(ThrowingRunnable action) throws Exception {
+    return measureSqlSelects(action, true);
+  }
+
+  private long measureSelectsDuringWrite(ThrowingRunnable action) throws Exception {
+    return measureSqlSelects(action, false);
+  }
+
+  private long measureSqlSelects(ThrowingRunnable action, boolean readOnly) throws Exception {
     var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger("org.hibernate.SQL");
     var previousLevel = logger.getLevel();
     var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
@@ -1787,7 +1795,9 @@ class WorkflowIntegrationTest {
     try {
       action.run();
       long selects = selectCount(appender.list);
-      assertEquals(selects, appender.list.size(), "Measured reads must execute only SELECT statements");
+      if (readOnly) {
+        assertEquals(selects, appender.list.size(), "Measured reads must execute only SELECT statements");
+      }
       return selects;
     } finally {
       logger.detachAppender(appender);
@@ -2371,6 +2381,125 @@ class WorkflowIntegrationTest {
     assertEquals(1, path.size());
     assertEquals(material, path.get(0).at("/material/id").asLong());
     assertEquals("MISCONCEPTION", path.get(0).get("gapType").asText());
+  }
+
+  @Test
+  void classroomStudyPathsStayIsolatedAcrossRegularAndMiniQuizRetakes() throws Exception {
+    var teacher = registerSubmissionUser(Role.TEACHER);
+    var student = registerSubmissionUser(Role.STUDENT);
+    var peer = registerSubmissionUser(Role.STUDENT);
+    var classA = assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Path A"), 200);
+    var classB = assessmentRequest(post("/api/classes"), teacher, Map.of("name", "Path B"), 200);
+    var inaccessible = assessmentRequest(post("/api/classes"), teacher,
+        Map.of("name", "Not enrolled"), 200);
+    for (var classroom : List.of(classA, classB)) {
+      for (var account : List.of(student, peer)) {
+        assessmentRequest(post("/api/classes/join"), account,
+            Map.of("code", classroom.get("joinCode").asText()), 200);
+      }
+    }
+
+    long rootA = assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "Shared topic name", "prerequisiteIds", List.of()), 200).get("id").asLong();
+    long childA = assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "Path A child", "prerequisiteIds", List.of(rootA)), 200).get("id").asLong();
+    long topicB = assessmentRequest(post("/api/topics"), teacher,
+        Map.of("name", "Shared topic name", "prerequisiteIds", List.of()), 200).get("id").asLong();
+    long rootMaterial = mh4Material(teacher, rootA, "A root material").get("id").asLong();
+    long childMaterial = mh4Material(teacher, childA, "A child material").get("id").asLong();
+    long bMaterial = mh4Material(teacher, topicB, "B material").get("id").asLong();
+    var unrelatedA = new ArrayList<Long>();
+    for (int i = 0; i < 6; i++) {
+      long topicId = assessmentTopic(teacher);
+      unrelatedA.add(topicId);
+      mh4Material(teacher, topicId, "A independent material " + i);
+    }
+
+    var topicsA = new ArrayList<>(List.of(rootA, childA));
+    topicsA.addAll(unrelatedA);
+    var regularA = masteryQuiz(teacher, classA.get("id").asLong(), topicsA);
+    var miniB = mh4MiniQuiz(teacher, classB.get("id").asLong(), topicB, true);
+    assertTrue(getJson("/api/gaps?classroomId=" + classA.get("id").asLong(), student).isEmpty());
+    assertTrue(getJson("/api/recommendations?classroomId=" + classB.get("id").asLong(), student).isEmpty());
+
+    long attemptCountBefore = attempts.count();
+    var firstA = submitMastery(student, regularA, i -> false, false);
+    var firstB = submitMastery(student, miniB, i -> false, false);
+    assertEquals("NEEDS_PRACTICE", firstA.at("/topics/0/masteryLevel").asText());
+    assertEquals("NEEDS_PRACTICE", firstB.at("/topics/0/masteryLevel").asText());
+    var gapsA = getJson("/api/gaps?classroomId=" + classA.get("id").asLong(), student);
+    var gapsB = getJson("/api/gaps?classroomId=" + classB.get("id").asLong(), student);
+    Set<String> gapKeysA = new HashSet<>();
+    List<Long> gapAIds = new ArrayList<>();
+    for (int i = 0; i < gapsA.size(); i++) {
+      var gap = gapsA.get(i);
+      gapKeysA.add(gap.get("topicId").asLong() + ":" + gap.get("gapType").asText());
+      gapAIds.add(gap.get("id").asLong());
+    }
+    assertEquals(8, gapKeysA.size());
+    assertTrue(gapKeysA.contains(rootA + ":ROOT"));
+    assertTrue(gapKeysA.contains(childA + ":DIRECT"));
+    assertEquals(topicB, gapsB.get(0).get("topicId").asLong());
+    boolean sameNameA = false;
+    for (int i = 0; i < gapsA.size(); i++) {
+      sameNameA |= gapsA.get(i).get("topic").asText().equals("Shared topic name");
+    }
+    assertTrue(sameNameA);
+    assertEquals("Shared topic name", gapsB.get(0).get("topic").asText());
+
+    var pathA = getJson("/api/recommendations?classroomId=" + classA.get("id").asLong(), student);
+    var pathB = getJson("/api/recommendations?classroomId=" + classB.get("id").asLong(), student);
+    assertEquals(8, pathA.size());
+    assertEquals(rootMaterial, pathA.get(0).at("/material/id").asLong());
+    assertEquals(childMaterial, pathA.get(1).at("/material/id").asLong());
+    assertEquals("ROOT", pathA.get(0).get("gapType").asText());
+    assertEquals("DIRECT", pathA.get(1).get("gapType").asText());
+    assertEquals(1, pathB.size());
+    assertEquals(bMaterial, pathB.get(0).at("/material/id").asLong());
+    long bRecommendationId = pathB.get(0).get("id").asLong();
+    assertEquals(3, measureSelects(() ->
+        getJson("/api/gaps?classroomId=" + classA.get("id").asLong(), student).size()));
+    assertEquals(3, measureSelects(() ->
+        getJson("/api/recommendations?classroomId=" + classA.get("id").asLong(), student).size()));
+    JsonNode[] refreshedA = new JsonNode[1];
+    long refreshSelects = measureSelectsDuringWrite(() -> refreshedA[0] = assessmentRequest(
+        post("/api/recommendations/refresh?classroomId=" + classA.get("id").asLong()),
+        student, null, 200));
+    assertTrue(refreshSelects <= 10, "Classroom refresh should keep prerequisite reads bounded");
+    assertEquals(pathA, refreshedA[0]);
+    assessmentRequest(patch("/api/recommendations/" + bRecommendationId), student,
+        Map.of("done", true), 200);
+
+    assessmentRequest(get("/api/gaps?classroomId=" + inaccessible.get("id").asLong()),
+        student, null, 403);
+    assessmentRequest(get("/api/recommendations?classroomId=" + inaccessible.get("id").asLong()),
+        student, null, 403);
+    assertTrue(getJson("/api/gaps?classroomId=" + classA.get("id").asLong(), peer).isEmpty());
+    assertTrue(getJson("/api/recommendations?classroomId=" + classB.get("id").asLong(), peer).isEmpty());
+
+    var improvedA = submitMastery(student, regularA, i -> true, false);
+    assertEquals(100, improvedA.get("totalScore").asDouble());
+    assertTrue(getJson("/api/gaps?classroomId=" + classA.get("id").asLong(), student).isEmpty());
+    assertTrue(getJson("/api/recommendations?classroomId=" + classA.get("id").asLong(), student).isEmpty());
+    assertEquals(bRecommendationId,
+        getJson("/api/recommendations?classroomId=" + classB.get("id").asLong(), student)
+            .get(0).get("id").asLong());
+    assertEquals("DONE",
+        getJson("/api/recommendations?classroomId=" + classB.get("id").asLong(), student)
+            .get(0).get("status").asText());
+    assertEquals(attemptCountBefore + 3, attempts.count());
+    for (long gapId : gapAIds) {
+      assertEquals("RESOLVED", jdbc.queryForObject(
+          "select status from learning_gaps where id = ?", String.class, gapId));
+    }
+    var refreshedB = assessmentRequest(
+        post("/api/recommendations/refresh?classroomId=" + classB.get("id").asLong()),
+        student, null, 200);
+    assertEquals(1, refreshedB.size());
+    assertEquals(bRecommendationId, refreshedB.get(0).get("id").asLong());
+    assertEquals("DONE", refreshedB.get(0).get("status").asText());
+    assessmentRequest(post("/api/recommendations/refresh?classroomId=" + inaccessible.get("id").asLong()),
+        student, null, 403);
   }
 
   private JsonNode mh4MiniQuiz(Cookie teacher, long classroom, long topic, boolean published)
