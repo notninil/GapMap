@@ -26,6 +26,9 @@ public class PrerequisiteService {
   public Map<Long, TopicResult> latest(Long studentId, Long classRoomId) {
     Map<Long, TopicResult> map = new LinkedHashMap<>();
     results.latestInClassroom(studentId, classRoomId).forEach(r -> map.putIfAbsent(r.topic.id, r));
+    if (!map.isEmpty()) {
+      topics.loadPrerequisites(map.values().iterator().next().topic.teacher.id);
+    }
     return map;
   }
 
@@ -34,8 +37,6 @@ public class PrerequisiteService {
     rows.forEach(r -> map.putIfAbsent(r.topic.id, r));
     return map;
   }
-
-
   @Transactional(readOnly = true)
   public List<Topic> findRootGaps(Long studentId, Long topicId) {
     return roots(found(topics.findById(topicId)), latest(studentId));

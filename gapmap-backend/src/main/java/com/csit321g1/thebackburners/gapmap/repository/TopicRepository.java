@@ -11,8 +11,4 @@ public interface TopicRepository extends JpaRepository<Topic, Long> {
   @EntityGraph(attributePaths = "prerequisites")
   @Query("select t from Topic t where t.teacher.id = :teacherId")
   List<Topic> loadPrerequisites(Long teacherId);
-
-  @EntityGraph(attributePaths = "prerequisites")
-  @Query("select t from Topic t where t.teacher.id = :teacher")
-  List<Topic> withPrerequisites(Long teacher);
 }
